@@ -262,12 +262,66 @@ function recordFrame(header, frame, previous, totals, lives) {
   return current;
 }
 
+export const eventSeverity = ['KILL', 'ATTACK', 'BROADCAST', 'REPRODUCE', 'STARVE'];
+
+export function compareStandings(stats, a, b) {
+  return stats[b].alive - stats[a].alive || stats[b].energy - stats[a].energy || a - b;
+}
+
+function makeEventIndex() {
+  const ticksByType = Object.fromEntries(['ALL', ...eventSeverity].map(type => [type, []]));
+  const frameSummaries = [];
+  const milestones = new Map();
+  const eliminated = new Set();
+  let previousLeader = null;
+
+  function addFrame(frame, stats, previous, factions) {
+    const {tick, events} = frame;
+    const kinds = new Set(events.map(event => event.type));
+    const types = eventSeverity.filter(type => kinds.has(type));
+    const highlights = [];
+    if (kinds.has('KILL') && ticksByType.KILL.length === 0) {
+      const kill = events.find(e => e.type === 'KILL');
+      const {killer_faction: attacker, victim_faction: victim, x, y} = kill;
+      const detail = factions[attacker].strategy_name + ' #' + kill.killer_id + ' 击杀 ' +
+        factions[victim].strategy_name + ' #' + kill.victim_id + '，赏金 +' + kill.bounty;
+      highlights.push({kind:'FIRST_BLOOD', title:'首次击杀', detail, faction:attacker, x, y});
+    }
+    if (types.length) ticksByType.ALL.push(tick);
+    for (const type of types) ticksByType[type].push(tick);
+    frameSummaries.push({count:events.length, severity:types[0] ?? null, types});
+
+    let leader = 0;
+    for (let faction = 0; faction < stats.length; faction++) {
+      if (compareStandings(stats, faction, leader) < 0) leader = faction;
+      // Tick 0 is already settled. A recorded death also establishes an initial population.
+      const hadUnits = tick === 0 ? stats[faction].deaths > 0 : previous[faction].alive > 0;
+      if (!hadUnits || stats[faction].alive > 0 || eliminated.has(faction)) continue;
+      eliminated.add(faction);
+      const death = events.findLast(e => e.type === 'KILL' && e.victim_faction === faction ||
+        e.type === 'STARVE' && e.faction === faction);
+      const detail = factions[faction].strategy_name + ' 最后一名单位 #' + (death.victim_id ?? death.unit_id) +
+        (death.type === 'KILL' ? ' 阵亡' : ' 饥饿死亡');
+      highlights.push({kind:'ELIMINATION', title:'流派淘汰', detail, faction, x:death.x, y:death.y});
+    }
+    if (previousLeader !== null && leader !== previousLeader) {
+      const unit = frame.units.find(u => u.faction === leader);
+      const detail = factions[leader].strategy_name + ' 超越 ' + factions[previousLeader].strategy_name;
+      highlights.push({kind:'LEAD_CHANGE', title:'领跑易主', detail, faction:leader, x:unit?.x ?? null, y:unit?.y ?? null});
+    }
+    previousLeader = leader;
+    if (highlights.length) milestones.set(tick, highlights);
+  }
+  return {index:{ticksByType, frameSummaries, milestones}, addFrame};
+}
+
 export function parseReplay(text, schema) {
   const validate = schemaValidator(schema);
   const lines = text.replace(/^\uFEFF/, '').replace(/(?:\r?\n)$/, '').split('\n');
   const frames = [];
   const stats = [];
   const lives = new Map();
+  const events = makeEventIndex();
   let header, seedText, summary;
   for (let i = 0; i < lines.length; i++) {
     try {
@@ -287,7 +341,9 @@ export function parseReplay(text, schema) {
         if (row.tick !== frames.length) fail('tick 应为 ' + frames.length + '，实际为 ' + row.tick);
         const previousStats = stats.at(-1) ?? header.factions.map(() =>
           ({ alive: 0, energy: 0, kills: 0, deaths: 0, births: 0, broadcasts: 0 }));
-        stats.push(recordFrame(header, row, frames.at(-1), previousStats, lives));
+        const currentStats = recordFrame(header, row, frames.at(-1), previousStats, lives);
+        events.addFrame(row, currentStats, previousStats, header.factions);
+        stats.push(currentStats);
         frames.push(row);
       } else {
         if (!frames.length) fail('缺少 frame 记录');
@@ -311,5 +367,5 @@ export function parseReplay(text, schema) {
     }
   }
   if (!summary) fail('回放缺少 frame 或末行 summary');
-  return { header, frames, summary, seedText, stats, lives };
+  return { header, frames, summary, seedText, stats, lives, eventIndex: events.index };
 }

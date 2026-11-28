@@ -112,8 +112,13 @@ async function key(key,code=key) {
     await send('Input.dispatchKeyEvent',{type:'keyUp',key,code});
 }
 async function snap(name) {
-    const {data}=await send('Page.captureScreenshot',{format:'png'});
+    await metrics(1280,800,2);
+    await evaluate('Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})))');
+    const height=name==='evolution.png' ? await evaluate('document.documentElement.scrollHeight') : 800;
+    const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
+        clip:{x:0,y:0,width:1280,height,scale:1}});
     await writeFile(path.join(evidence,name),Buffer.from(data,'base64'));
+    await metrics(1280,800,1);
 }
 async function metrics(width,height,deviceScaleFactor) {
     await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor,mobile:false});
@@ -123,6 +128,51 @@ async function fileInput(filename) {
     const {root:{nodeId}}=await send('DOM.getDocument');
     const {nodeId:input}=await send('DOM.querySelector',{nodeId,selector:'#file'});
     await send('DOM.setFileInputFiles',{nodeId:input,files:[filename]});
+}
+async function checkTypeScale(label) {
+    const sizes=await evaluate(`(()=>{
+        const elements=[...document.querySelectorAll('body *')];
+        const text=elements.filter(e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden' &&
+            [...e.childNodes].some(n=>n.nodeType===Node.TEXT_NODE && n.textContent.trim()));
+        return [...new Set(text.map(e=>parseFloat(getComputedStyle(e).fontSize)))].sort((a,b)=>a-b);
+    })()`);
+    assert(sizes.length>0 && sizes.length<=4 && sizes.every(n=>[12,14,16,20].includes(n)),label+' sizes: '+sizes);
+    assert(!(await evaluate('document.body.innerText')).includes(String.fromCharCode(183)),label+' separator');
+    console.log(label+' font sizes (px): '+sizes.join(', '));
+}
+const chooseFilter=type=>evaluate('document.querySelector("[data-event-filter='+type+']").click()');
+const mapImage=()=>evaluate(el('map')+'.toDataURL()');
+async function cellPoint(x,y) {
+    return evaluate(`(()=>{
+        const b=document.getElementById('map').getBoundingClientRect();
+        const w=${header.rules_params.map_width},h=${header.rules_params.map_height};
+        const left=Math.min(29,b.width*.11),top=Math.min(23,b.height*.11);
+        const c=Math.min((b.width-left-9)/w,(b.height-top-9)/h);
+        return {x:b.x+(b.width-w*c+left-9)/2+(${x}+.5)*c,
+                y:b.y+(b.height-h*c+top-9)/2+(${y}+.5)*c};
+    })()`);
+}
+async function clickPoint(point) {
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+}
+async function checkReports(frame,type) {
+    const report=frame.events.find(e=>e.type===type);
+    const name=header.factions[report.killer_faction ?? report.faction].strategy_name;
+    const host=el('broadcast-overlay');
+    assert(await evaluate('!'+host+'.hidden'));
+    assert((await content('broadcast-overlay')).includes(name));
+    const card=host+'.querySelector("[data-event-type='+type+']")';
+    const id=await evaluate(card+'.dataset.unitId');
+    const before=await mapImage();
+    await evaluate(card+'.focus()');
+    assert.notEqual(await mapImage(),before,'focus pings '+type);
+    await evaluate(card+'.click()');
+    assert((await content('inspector')).includes('#'+id),'report selects #'+id);
+    await evaluate('document.querySelector("[data-layer=announcements]").click()');
+    assert(await evaluate(host+'.hidden'));
+    await evaluate('document.querySelector("[data-layer=announcements]").click()');
+    assert(await evaluate('!'+host+'.hidden'));
 }
 async function changeLayer(layer) {
     const canvas=el('map');
@@ -159,10 +209,20 @@ try {
     await until(el('tick')+'.textContent==="'+last+'" && '+el('play')+'.textContent.includes("播放")');
     await seek(0);
     const u=frames[0].units[0];
-    const coords=await evaluate('(()=>{const b='+el('map')+'.getBoundingClientRect();const c=Math.min((b.width-38)/'+header.rules_params.map_width+', (b.height-32)/'+header.rules_params.map_height+');return {x:b.x+(b.width-'+header.rules_params.map_width+'*c)/2+10+('+u.x+'+.5)*c,y:b.y+(b.height-'+header.rules_params.map_height+'*c)/2+7+('+u.y+'+.5)*c}})()');
-    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...coords});
-    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...coords});
+    const coords=await cellPoint(u.x,u.y);
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...coords});
+    const reading=await content('hover-meta');
+    assert(reading.includes('矿量') && reading.includes('#'+u.id) && reading.includes('能量 '+u.energy));
+    await clickPoint(coords);
     assert((await content('inspector')).includes(u.matched_rule_id));
+    await click('clear-selection');
+    assert(!await evaluate('!!document.getElementById("clear-selection")'));
+    await clickPoint(coords);
+    let vacantX=0;
+    while(frames[0].units.some(unit=>unit.x===vacantX && unit.y===0)) vacantX++;
+    await clickPoint(await cellPoint(vacantX,0));
+    assert(!await evaluate('!!document.getElementById("clear-selection")'),'empty cell clears unit');
+    await clickPoint(coords);
     await click('next');
     const tracked=frames[1].units.find(a=>a.id===u.id);
     assert((await content('inspector')).includes(tracked.matched_rule_id));
@@ -176,10 +236,54 @@ try {
     const broadcast=frames.find(f=>f.signals.length);
     await seek(broadcast.tick);
     assert(await changeLayer('signals'));
+    await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    assert(await evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches'));
+    await seek(broadcast.tick);
+    await checkReports(broadcast,'BROADCAST');
+    const beforeHighlight=await mapImage();
+    const rankButton='document.querySelector("#standings tr[data-faction] button")';
+    await evaluate(rankButton+'.click()');
+    assert(await evaluate('!!document.querySelector("#standings .is-highlighted")'));
+    assert.notEqual(await mapImage(),beforeHighlight,'locked faction changes map');
+    await evaluate(rankButton+'.click()');
+    assert(!await evaluate('!!document.querySelector("#standings .is-highlighted")'));
+    const rowSelector='#events [data-event-type=BROADCAST]';
+    const mapBeforeHover=await mapImage();
+    const rowCenter=await evaluate(`(()=>{const b=document.querySelector('${rowSelector}').getBoundingClientRect();
+        return {x:b.left+b.width/2,y:b.top+b.height/2};})()`);
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...rowCenter});
+    assert.notEqual(await mapImage(),mapBeforeHover,'event row hover pings the board');
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+    assert.equal(await content('hover-meta'),'');
+    const beforeFocus=await mapImage();
+    await evaluate('document.querySelector("#events [data-unit-id]").focus()');
+    assert.notEqual(await mapImage(),beforeFocus,'event row keyboard focus pings the board');
+    await evaluate('document.activeElement.blur()');
+    assert.equal(await mapImage(),beforeFocus,'losing event focus clears the ping');
+    await checkTypeScale('Desktop replay');
     await snap('battlefield.png');
+
+    const attacks=frames.filter(f=>f.events.some(e=>e.type==='ATTACK')).map(f=>f.tick);
+    await chooseFilter('ATTACK');
+    await seek(0);
+    assert(await evaluate(el('prev-event')+'.disabled'));
+    await click('next-event');assert.equal(Number(await content('tick')),attacks[0]);
+    await key(']','BracketRight');assert.equal(Number(await content('tick')),attacks[1]);
+    const visibleTypes=await evaluate('[...document.querySelectorAll("#events [data-event-type]")].map(row=>row.dataset.eventType)');
+    assert.deepEqual(visibleTypes,frames[attacks[1]].events.filter(e=>e.type==='ATTACK').map(e=>e.type));
+    await click('prev-event');assert.equal(Number(await content('tick')),attacks[0]);
+    await seek(last);
+    assert(await evaluate(el('next-event')+'.disabled'));
+    await key('[','BracketLeft');assert.equal(Number(await content('tick')),attacks.at(-1));
+    await chooseFilter('ALL');
+    assert(await evaluate(`(()=>{
+        const c=document.getElementById('timeline-events');
+        return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>0);
+    })()`),'timeline has event marks');
     for(const type of ['ATTACK','KILL','REPRODUCE','STARVE']) {
         const f=frames.find(f=>f.events.some(e=>e.type===type));
         await seek(f.tick);assert(await changeLayer('events'),type);
+        if(type==='KILL') await checkReports(f,type);
         if(type==='KILL'||type==='STARVE'){
             const e=f.events.find(e=>e.type===type);
             const id=e.victim_id??e.unit_id;
@@ -191,7 +295,9 @@ try {
     await click('insight-tab');
     assert.equal(await evaluate('document.querySelectorAll(".vp-heat-grid > *").length'),16*header.factions.length);
     assert((await content('insights')).includes(String(real.at(-1).rankings[0].score)));
+    await checkTypeScale('Desktop insights');
     await snap('insights.png');
+    await send('Emulation.setEmulatedMedia',{features:[]});
     await click('live-tab');
     const at=await content('tick');
     await evaluate(`(()=>{const dt=new DataTransfer();dt.items.add(new File(['{bad'], 'bad.jsonl'));window.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt}))})()`);
@@ -206,8 +312,11 @@ try {
     await metrics(390,844,2);
     assert(await evaluate(el('map')+'.width===Math.round('+el('map')+'.getBoundingClientRect().width*2)'));
     assert(await evaluate('document.documentElement.scrollWidth<=390'));
+    await seek(broadcast.tick);
+    await checkTypeScale('Mobile replay DPR2');
+    assert(await evaluate('document.documentElement.scrollWidth<=390'));
     assert.deepEqual(errors,[],'actual replay console and runtime');
-    console.log(version.product+'; actual replay: URL, example, file, drop, 5 speeds, seek/keys, 4 layers, lifecycle, insights, 1280x800 and mobile DPR2 passed; console errors=0, uncaught=0');
+    console.log(version.product+'; actual replay: URL, example, file, drop, 5 speeds, filtered event jumps, board pings, 5 layers, lifecycle, faction tracking, insights, 1280x800 and mobile DPR2 passed; console errors=0, uncaught=0');
     if(process.argv.includes('--long')) {
         await metrics(1280,800,1);
         await fileInput(path.join(evidence,'benchmark/long-1.jsonl'));
@@ -245,7 +354,12 @@ try {
     await until(el('rule-details')+'.textContent.includes("weight")');
     assert.equal(await content('rationale'),stats.generations[1].standings[index].rationale);
     assert((await content('ancestry')).includes(stats.generations[1].standings[index].parent_ids[0]));
+    await checkTypeScale('Desktop evolution');
     await snap('evolution.png');
+    await metrics(390,844,2);
+    assert(await evaluate('document.documentElement.scrollWidth<=390'));
+    await checkTypeScale('Mobile evolution DPR2');
+    await metrics(1280,800,1);
     await click('watch');
     await until(el('status')+'.textContent.includes("gen_001.jsonl") && Number('+el('tick')+'.textContent)>0');
     assert(await evaluate(el('evolution')+'.hidden'));

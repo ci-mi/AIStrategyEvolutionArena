@@ -3,14 +3,46 @@ import {parseStats} from './stats_parser.js';
 import {evolutionView} from './evolution_view.js';
 import {parseReplay} from './parser.js';
 import {ArenaRenderer} from './renderer.js';
+import {renderAnnouncements} from './announcer.js';
+import {adjacentTick, timelinePainter} from './timeline.js';
 import {renderPanels} from './panels.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('map');
 const renderer = new ArenaRenderer(canvas);
-const layers = {signals:true, regen:true, events:true, ranges:true};
+const layers = {signals:true, regen:true, events:true, ranges:true, announcements:true};
 const examples = ['../engine/build/reproducibility/replay-1.jsonl', '../contracts/examples/sample_replay.jsonl'];
 let replay=null, tick=0, selectedId=null, tab='live';
+const drawTimeline = timelinePainter($('timeline-events'));
+let filter = 'ALL', lockedFaction = null, previewFaction = null;
+let hoverCell = null, highlightedEvent = null, regenTiles = new Set();
+
+function paintPanels() {
+    if (replay) renderPanels(replay,tick,selectedId,tab,filter,previewFaction ?? lockedFaction);
+}
+
+function updateHoverMeta() {
+    const meta = $('hover-meta');
+    if (!replay || !hoverCell) {meta.textContent = ''; return;}
+    const {x, y} = hoverCell;
+    const frame = replay.frames[tick];
+    const amount = frame.resources.find(tile => tile[0] === x && tile[1] === y)?.[2] ?? 0;
+    const unit = frame.units.find(u => u.x === x && u.y === y);
+    const details = ['(' + x + ', ' + y + ')', '矿量 ' + amount];
+    if (regenTiles.has(y * replay.header.rules_params.map_width + x)) details.push('再生矿脉');
+    if (unit) details.push('#' + unit.id, replay.header.factions[unit.faction].strategy_name, '能量 ' + unit.energy);
+    meta.textContent = details.join(' / ');
+    meta.title = meta.textContent;
+}
+
+function eventTick(direction) {
+    return replay ? adjacentTick(replay.eventIndex.ticksByType[filter], tick, direction) : null;
+}
+function jumpEvent(direction) {
+    const target = eventTick(direction);
+    if (target !== null) seek(target);
+}
+
 let playing=false, speed=1, lastTime=null, remainder=0, animation=0;
 let loadVersion=0, controller=null, schemaPromise=null, indexedExamples=false;
 
@@ -19,31 +51,56 @@ function status(message, error=false) {
     $('status').title=message;
     $('status').classList.toggle('error',error);
 }
+let pulseFrame, pulseTarget, pulseStarted = 0, pulseRequest = 0;
 function paint() {
-    renderer.draw(replay,tick,selectedId,layers);
+    if (mode !== 'replay') return;
+    const frame = replay?.frames[tick];
+    const now = performance.now();
+    if (pulseFrame !== frame || pulseTarget !== highlightedEvent) {
+        pulseStarted = now;
+        pulseFrame = frame;
+        pulseTarget = highlightedEvent;
+    }
+    const hasPoint = highlightedEvent || (layers.events && frame?.events.length);
+    const animate = hasPoint && !document.hidden && !renderer.motion?.matches;
+    const pulsePhase = animate ? Math.min(1,(now - pulseStarted) / 240) : 1;
+    renderer.draw(replay,tick,selectedId,layers,{
+        hoverCell, highlightedEvent, highlightedFaction:previewFaction ?? lockedFaction, pulsePhase,
+    });
+    cancelAnimationFrame(pulseRequest);
+    // Fast playback already paints new snapshots on its own animation clock.
+    if (pulsePhase < 1 && (!playing || speed < 10)) pulseRequest = requestAnimationFrame(paint);
 }
 function refresh() {
     if (!replay) return;
     const frame=replay.frames[tick];
     const last=replay.frames.length-1;
     $('timeline').value=String(tick);
+    $('timeline').style.setProperty('--progress', (last ? tick / last * 100 : 0) + '%');
+    drawTimeline(replay.eventIndex, filter);
+    $('prev-event').disabled = eventTick(-1) === null;
+    $('next-event').disabled = eventTick(1) === null;
     $('timeline').disabled=last===0;
     $('tick').textContent=String(tick);
     $('tick-total').textContent=' / '+last;
     $('population').textContent='存活 '+frame.units.length;
-    $('event-count').textContent=frame.events.length+' 条';
+    const count = filter === 'ALL' ? frame.events.length : frame.events.filter(e => e.type === filter).length;
+    $('event-count').textContent = count + ' 条';
     $('first').disabled=$('back').disabled=tick===0;
     $('next').disabled=$('last').disabled=tick===last;
     $('play').disabled=last===0;
     paint();
-    renderPanels(replay,tick,selectedId,tab);
+    paintPanels();
+    updateHoverMeta();
+    renderAnnouncements(replay,tick,layers.announcements);
 }
 function setPlaying(on) {
     cancelAnimationFrame(animation);
     playing=on;
     lastTime=null;
     remainder=0;
-    $('play').textContent=on ? 'Ⅱ 暂停' : '▶ 播放';
+    $('play').querySelector('span').textContent=on ? '暂停' : '播放';
+    $('play').querySelector('use').setAttribute('href',on ? '#i-pause' : '#i-play');
     $('play').setAttribute('aria-label',on ? '暂停（空格）' : '播放（空格）');
     if (on) animation=requestAnimationFrame(advance);
 }
@@ -54,6 +111,7 @@ function advance(now) {
     const steps=Math.floor(remainder);
     if (steps>0) {
         remainder-=steps;
+        highlightedEvent=null;
         tick=Math.min(tick+steps,replay.frames.length-1);
         refresh();
         if (tick===replay.frames.length-1) {setPlaying(false);return;}
@@ -62,17 +120,18 @@ function advance(now) {
 }
 function togglePlay() {
     if (!replay || replay.frames.length<2) return;
-    if (!playing && tick===replay.frames.length-1) {tick=0;refresh();}
+    if (!playing && tick===replay.frames.length-1) {highlightedEvent=null;tick=0;refresh();}
     setPlaying(!playing);
 }
 function seek(to) {
     if (!replay) return;
     setPlaying(false);
+    highlightedEvent=null;
     tick=Math.max(0,Math.min(replay.frames.length-1,to));
     refresh();
 }
 function selectUnit(id) {
-    if (!replay || id===null) return;
+    if (!replay) return;
     selectedId=id;
     selectTab('live');
     paint();
@@ -83,7 +142,7 @@ function selectTab(next) {
     $('insight-tab').setAttribute('aria-pressed',String(tab==='insights'));
     $('live-view').hidden=tab!=='live';
     $('insights').hidden=tab!=='insights';
-    if (replay) renderPanels(replay,tick,selectedId,tab);
+    paintPanels();
 }
 async function fetchText(url,signal) {
     const response=await fetch(url,{signal});
@@ -154,15 +213,18 @@ async function load(read, kind='replay', autoplay=false) {
         if (version!==loadVersion) return;
         const parsed=parseReplay(text,contract);
         replay=parsed;
+        canvas.parentElement.classList.toggle('has-reports',replay.eventIndex.ticksByType.ALL.length>0 || replay.eventIndex.milestones.size>0);
         tick=0;
         selectedId=null;
+        lockedFaction=previewFaction=hoverCell=highlightedEvent=null;
+        setFilter('ALL');
+        regenTiles=new Set(replay.header.initial_regen_tiles.map(([x,y])=>y*replay.header.rules_params.map_width+x));
         $('empty').hidden=true;
         $('seed').textContent=replay.seedText;
         const p=replay.header.rules_params;
         $('dimensions').textContent=p.map_width+' × '+p.map_height;
         $('timeline').max=String(replay.frames.length-1);
         selectTab('live');
-        refresh();
         replayLabel=label+' ｜ '+replay.frames.length+' 帧';
         setMode('replay');
         if (autoplay && replay.frames.length>1) setPlaying(true);
@@ -214,8 +276,76 @@ $('last').onclick=()=>seek(replay.frames.length-1);
 $('timeline').oninput=event=>seek(Number(event.target.value));
 $('live-tab').onclick=()=>selectTab('live');
 $('insight-tab').onclick=()=>selectTab('insights');
-canvas.onclick=e=>selectUnit(renderer.hitTest(e.clientX,e.clientY));
+$('prev-event').onclick=()=>jumpEvent(-1);
+$('next-event').onclick=()=>jumpEvent(1);
+canvas.onclick=e=>{
+    if (renderer.cellAt(e.clientX,e.clientY)) {
+        highlightedEvent=null;
+        selectUnit(renderer.hitTest(e.clientX,e.clientY));
+    }
+};
+canvas.addEventListener('pointermove', e=>{
+    const cell=renderer.cellAt(e.clientX,e.clientY);
+    if (cell?.x===hoverCell?.x && cell?.y===hoverCell?.y) return;
+    hoverCell=cell;
+    updateHoverMeta();
+    paint();
+});
+canvas.addEventListener('pointerleave', ()=>{
+    hoverCell=null;
+    updateHoverMeta();
+    paint();
+});
+
+function setFilter(type) {
+    filter=type;
+    highlightedEvent=null;
+    for (const button of document.querySelectorAll('[data-event-filter]')) {
+        button.setAttribute('aria-pressed',String(button.dataset.eventFilter===filter));
+    }
+}
+function eventLocation(row) {
+    return {x:Number(row.dataset.eventX), y:Number(row.dataset.eventY), type:row.dataset.eventType};
+}
+function inspectTarget(target) {
+    const row=target?.closest?.('[data-event-x]');
+    highlightedEvent=row ? eventLocation(row) : null;
+    const standing=target?.closest?.('#standings [data-faction]');
+    const faction=standing ? Number(standing.dataset.faction) : null;
+    if (previewFaction!==faction) {
+        previewFaction=faction;
+        paintPanels();
+    }
+    paint();
+}
+for (const host of [$('standings'), $('events'), $('broadcast-overlay')]) {
+    const activeRow = target=>target?.closest?.('[data-event-x], [data-faction]');
+    for (const type of ['mouseover','focusin','mouseout','focusout']) host.addEventListener(type,e=>{
+        const incoming=type==='mouseover' || type==='focusin';
+        const from=activeRow(incoming ? e.relatedTarget : e.target);
+        const to=activeRow(incoming ? e.target : e.relatedTarget);
+        if (from!==to) inspectTarget(to);
+    });
+}
 document.addEventListener('click',e=>{
+    const filterButton=e.target.closest('[data-event-filter]');
+    if (filterButton) {
+        setFilter(filterButton.dataset.eventFilter);
+        refresh();
+        return;
+    }
+    if (e.target.closest('#clear-selection')) {highlightedEvent=null; selectUnit(null);return;}
+    const standing=e.target.closest('#standings [data-faction]');
+    if (standing) {
+        const faction=Number(standing.dataset.faction);
+        lockedFaction=lockedFaction===faction ? null : faction;
+        previewFaction=null;
+        paintPanels();
+        paint();
+        return;
+    }
+    const eventRow=e.target.closest('[data-event-x]');
+    if (eventRow) {highlightedEvent=eventLocation(eventRow);paint();}
     const unit=e.target.closest('[data-unit-id]');
     if (unit) selectUnit(Number(unit.dataset.unitId));
     const rate=e.target.closest('[data-speed]');
@@ -227,6 +357,7 @@ document.addEventListener('click',e=>{
 });
 for (const box of document.querySelectorAll('[data-layer]')) box.onchange=()=>{
     layers[box.dataset.layer]=box.checked;
+    if (box.dataset.layer==='announcements' && replay) {highlightedEvent=null;renderAnnouncements(replay,tick,box.checked);}
     paint();
 };
 document.addEventListener('keydown',e=>{
@@ -235,6 +366,11 @@ document.addEventListener('keydown',e=>{
         if (e.target.matches('button:not([data-speed]):not([data-transport]), input[type=checkbox]')) return;
         e.preventDefault();
         if (!e.repeat) togglePlay();
+        return;
+    }
+    if (e.key==='[' || e.key===']') {
+        e.preventDefault();
+        jumpEvent(e.key===']' ? 1 : -1);
         return;
     }
     const jumps={ArrowLeft:tick-1,ArrowRight:tick+1,Home:0,End:replay.frames.length-1};
@@ -256,8 +392,14 @@ window.addEventListener('drop',e=>{
     if (!hasFiles(e)) return;
     e.preventDefault();dragDepth=0;$('drop-hint').hidden=true;loadFile(e.dataTransfer.files[0]);
 });
-new ResizeObserver(paint).observe(canvas);
-window.addEventListener('resize',paint);
+function resize() {
+    paint();
+    if (replay) drawTimeline(replay.eventIndex,filter);
+}
+const resizeObserver=new ResizeObserver(resize);
+resizeObserver.observe(canvas);
+resizeObserver.observe($('timeline-events'));
+window.addEventListener('resize',resize);
 const params=new URLSearchParams(location.search);
 async function initialLoad() {
     const requested=params.get('replay'), stats=params.get('stats');

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#101919">
+<meta name="theme-color" content="#0B0E14">
 <title>策略竞技场 | 观战回放</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./styles.css">
@@ -11,45 +11,64 @@
 <link rel="stylesheet" href="./evolution.css">
 </head>
 <body>
+<svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M2 5.5V3h4l2 2h5v2 M2 7.5h12l-2 6H2z"/></symbol>
+  <symbol id="i-example" viewBox="0 0 16 16"><path d="M3 2h7l3 3v9H3z M9 2v4h4 M5.5 9h5 M5.5 11.5h3"/></symbol>
+  <symbol id="i-first" viewBox="0 0 16 16"><path d="M3 3v10 M12 3 6 8l6 5z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M10.5 3 5 8l5.5 5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.5v11l8-5.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3v10 M10.5 3v10"/></symbol>
+  <symbol id="i-next" viewBox="0 0 16 16"><path d="M5.5 3 11 8l-5.5 5"/></symbol>
+  <symbol id="i-last" viewBox="0 0 16 16"><path d="M13 3v10 M4 3l6 5-6 5z"/></symbol>
+  <symbol id="i-prev-event" viewBox="0 0 16 16"><path d="M7 4 3 8l4 4 M11 5l3 3-3 3-3-3z"/></symbol>
+  <symbol id="i-next-event" viewBox="0 0 16 16"><path d="M9 4l4 4-4 4 M5 5l3 3-3 3-3-3z"/></symbol>
+  <symbol id="i-target" viewBox="0 0 16 16"><path d="M8 1v3 M8 12v3 M1 8h3 M12 8h3 M8 3a5 5 0 1 0 .01 0 M8 7v2"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 16 16"><path d="M2 2v11h12 M4.5 9.5l3-3 2 1.5 3.5-4"/></symbol>
+  <symbol id="i-trophy" viewBox="0 0 16 16"><path d="M5 2h6v4a3 3 0 0 1-6 0z M5 4H2v1a3 3 0 0 0 4 3 M11 4h3v1a3 3 0 0 1-4 3 M8 9v3 M5 14h6"/></symbol>
+</defs></svg>
 <header class="topbar">
   <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>策略竞技场</h1></div>
-  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true">战场回放</button><button id="stats-mode" aria-pressed="false">演化分析</button></nav>
-  <div class="loaders" id="stats-loaders" hidden><button id="sample-stats">载入示例统计</button><button id="open-stats" class="primary">打开统计</button><input id="stats-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="loaders" id="replay-loaders"><button id="demo" type="button">载入示例</button><button id="open" class="primary" type="button"><span aria-hidden="true">↥</span> 打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
+  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战场回放</button><button id="stats-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-chart"></use></svg>演化分析</button></nav>
+  <div class="loaders" id="stats-loaders" hidden><button id="sample-stats"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例统计</button><button id="open-stats" class="primary"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开统计</button><input id="stats-file" type="file" accept=".json,application/json" hidden></div>
+  <div class="loaders" id="replay-loaders"><button id="demo" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例</button><button id="open" class="primary" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
 </header>
 <div class="sourcebar"><span id="status" role="status">等待加载回放</span><span class="seed">Seed <b id="seed">—</b></span></div>
 <main id="battlefield">
   <section class="battle panel" aria-labelledby="field-heading">
-    <div class="section-head"><h2 id="field-heading"><span class="crosshair" aria-hidden="true"></span>战术地图</h2><div class="field-meta"><span id="dimensions">—</span><span id="population">存活 —</span></div></div>
+    <div class="section-head"><h2 id="field-heading"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战术地图</h2><div class="field-meta"><span id="hover-meta"></span><span id="dimensions">—</span><span id="population">存活 —</span></div></div>
     <div class="stage">
-      <div class="plot"><canvas id="map" aria-label="战术地图，点击单位以追踪">浏览器需要支持 Canvas 2D。</canvas><div id="empty">选择或拖入 JSONL 回放文件</div></div>
+      <div class="plot"><div id="broadcast-overlay" class="broadcast-overlay" aria-live="polite" hidden></div><canvas id="map" aria-label="战术地图，点击单位以追踪">浏览器需要支持 Canvas 2D。</canvas><div id="empty">选择或拖入 JSONL 回放文件</div></div>
       <aside class="map-key" aria-label="地图图例与图层">
         <fieldset><legend>地图图层</legend>
           <label><input type="checkbox" data-layer="signals" checked>信号波纹</label>
           <label><input type="checkbox" data-layer="regen" checked>再生矿脉</label>
           <label><input type="checkbox" data-layer="events" checked>事件特效</label>
+          <label><input type="checkbox" data-layer="announcements" checked>事件播报</label>
           <label><input type="checkbox" data-layer="ranges" checked>感知范围</label>
         </fieldset>
         <div class="key-group"><h3>公开广播</h3><span><i class="ore">◇</i>富矿</span><span><i class="help">＋</i>求助</span><span><i class="rally">⚑</i>集结</span><span><i class="danger">!</i>危险</span></div>
-        <div class="key-group resource-key"><h3>资源密度</h3><div class="ramp"></div><div class="scale"><span>低</span><span>高</span></div></div>
+        <div class="key-group resource-key"><h3>晶矿储量</h3><div class="ramp"></div><div class="scale"><span>低</span><span>高</span></div></div>
       </aside>
     </div>
     <div class="transport">
-      <div class="timeline"><label for="timeline">Tick <strong id="tick">—</strong><span id="tick-total"></span></label><input id="timeline" type="range" min="0" max="0" value="0" disabled></div>
+      <div class="timeline"><label for="timeline">Tick <strong id="tick">—</strong><span id="tick-total"></span></label><div class="timeline-track"><canvas id="timeline-events" aria-hidden="true"></canvas><input id="timeline" type="range" min="0" max="0" value="0" disabled></div></div>
       <div class="transport-row"><div class="buttons" role="group" aria-label="回放控制">
-        <button id="first" data-transport disabled aria-label="首帧（Home）" title="首帧（Home）">⇤</button>
-        <button id="back" data-transport disabled aria-label="上一帧（←）" title="上一帧（←）">‹</button>
-        <button id="play" data-transport disabled aria-label="播放（空格）"><span aria-hidden="true">▶</span> 播放</button>
-        <button id="next" data-transport disabled aria-label="下一帧（→）" title="下一帧（→）">›</button>
-        <button id="last" data-transport disabled aria-label="末帧（End）" title="末帧（End）">⇥</button></div>
+        <button id="prev-event" data-transport disabled title="上一事件（[）" aria-label="上一事件（[）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-prev-event"></use></svg></button>
+        <button id="first" data-transport disabled aria-label="首帧（Home）" title="首帧（Home）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-first"></use></svg></button>
+        <button id="back" data-transport disabled aria-label="上一帧（←）" title="上一帧（←）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-back"></use></svg></button>
+        <button id="play" data-transport disabled aria-label="播放（空格）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-play"></use></svg><span>播放</span></button>
+        <button id="next" data-transport disabled aria-label="下一帧（→）" title="下一帧（→）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-next"></use></svg></button>
+        <button id="last" data-transport disabled aria-label="末帧（End）" title="末帧（End）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-last"></use></svg></button>
+        <button id="next-event" data-transport disabled title="下一事件（]）" aria-label="下一事件（]）"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-next-event"></use></svg></button></div>
         <div class="speeds" role="group" aria-label="播放倍速"><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button><button data-speed="5" aria-pressed="false">5×</button><button data-speed="10" aria-pressed="false">10×</button><button data-speed="20" aria-pressed="false">20×</button></div>
       </div>
     </div>
   </section>
-  <section class="events-panel panel" aria-labelledby="events-heading"><div class="section-head compact"><h2 id="events-heading">当前 Tick 事件</h2><span id="event-count" class="number">—</span></div><div id="events"></div></section>
+  <section class="events-panel panel" aria-labelledby="events-heading"><div class="section-head compact"><h2 id="events-heading">当前 Tick 事件</h2><span id="event-count" class="number">—</span>
+    <div class="filters" role="group" aria-label="筛选当前事件"><button data-event-filter="ALL" aria-pressed="true">全部</button><button data-event-filter="KILL" aria-pressed="false">击杀</button><button data-event-filter="ATTACK" aria-pressed="false">攻击</button><button data-event-filter="BROADCAST" aria-pressed="false">广播</button><button data-event-filter="REPRODUCE" aria-pressed="false">繁殖</button><button data-event-filter="STARVE" aria-pressed="false">饥饿</button></div></div><div id="events"></div></section>
   <aside class="sidebar panel" aria-label="对局分析">
-    <div class="tabs" role="group" aria-label="分析视图"><button id="live-tab" aria-pressed="true">实时战况</button><button id="insight-tab" aria-pressed="false">终局洞察</button></div>
-    <div id="live-view"><section class="side-section"><h2>流派排行</h2><div id="standings">等待回放</div></section><section class="side-section"><h2>单位检视</h2><div id="inspector">点击地图上的单位查看详情</div></section></div>
+    <div class="tabs" role="group" aria-label="分析视图"><button id="live-tab" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-chart"></use></svg>实时战况</button><button id="insight-tab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-trophy"></use></svg>终局洞察</button></div>
+    <div id="live-view"><section class="side-section"><h2>流派排行</h2><div id="dominance-bar" class="vp-dominance" role="img" aria-label="各流派存活占比"></div><div id="standings">等待回放</div></section><section class="side-section"><h2>单位检视</h2><div id="inspector">点击地图上的单位查看详情</div></section></div>
     <div id="insights" hidden></div>
   </aside>
 </main>
@@ -58,9 +77,8 @@
   <div id="stats-content" hidden>
     <div id="overview" class="panel"></div>
     <section class="panel evo-section"><header><h2>谱系表现</h2><label>指标 <select id="metric"><option value="win_rate">胜率 (%)</option><option value="avg_score">平均分</option></select></label></header>
-      <div id="legend"></div><svg id="curve" viewBox="0 0 900 200" role="group" aria-label="各代谱系表现"></svg>
-      <small>○ 初始　◇ 精英　● 演化　△ 回退</small></section>
-    <section class="panel evo-section"><header><h2>排行与变异审计</h2><label>代数 <select id="generation"></select></label><button id="watch">观看本代回放</button></header>
+      <div id="legend"></div><svg id="curve" viewBox="0 0 900 200" role="group" aria-label="各代谱系表现"></svg></section>
+    <section class="panel evo-section"><header><h2>排行与变异审计</h2><label>代数 <select id="generation"></select></label><button id="watch"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-play"></use></svg>观看本代回放</button></header>
       <div class="evo-table"><table><thead><tr><th>名次</th><th>策略 / 谱系</th><th>来源</th><th>胜率</th><th>平均分</th><th>变异结果 / 尝试次数</th><th>拦截原因</th></tr></thead><tbody id="audit-rows"></tbody></table></div></section>
     <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2></header><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
   </div>

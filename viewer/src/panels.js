@@ -1,11 +1,13 @@
+import {createFactionBadge, getFactionStyle} from './factions.js';
+import {eventNames, signalNames} from './announcer.js';
+import {compareStandings} from './parser.js';
+
 const metrics = [
   ['alive', '存活', '当前存活单位数'], ['energy', '能量', '当前存活单位的总能量'],
   ['kills', '击杀', '累计击杀'], ['deaths', '死亡', '累计死亡'],
   ['births', '繁殖', '累计繁殖'], ['broadcasts', '广播', '累计广播'],
 ];
 const actions = { IDLE: '待机', HARVEST: '采集', MOVE: '移动', ATTACK: '攻击', REPRODUCE: '繁殖', BROADCAST: '广播' };
-const eventNames = { ATTACK: '攻击', KILL: '击杀', STARVE: '饥饿', BROADCAST: '广播', REPRODUCE: '繁殖' };
-const signalNames = { RICH_ORE: '富矿', HELP: '求援', RALLY: '集结', DANGER: '危险' };
 const specialRules = new Map([
   ['__newborn__', '本 Tick 新生，下 Tick 起参与决策'],
   ['__fallback_idle__', '无满足条件的可行规则，回退待机'],
@@ -23,10 +25,32 @@ function setText(node, value) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+function icon(pathData) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', pathData);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.5');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.append(path);
+  return svg;
+}
+
+function teamColors(node, index) {
+  const {fill, ink, soft} = getFactionStyle(index);
+  node.style.setProperty('--vp-faction', fill);
+  node.style.setProperty('--team-ink', ink);
+  node.style.setProperty('--team-soft', soft);
+}
+
 function factionName(faction, withId = true) {
   const identity = el('span', 'vp-identity');
-  const dot = el('span', 'vp-dot');
-  dot.style.backgroundColor = faction.color_hint;
+  teamColors(identity, faction.faction_index);
   const labels = el('span', 'vp-labels');
   const name = el('strong', 'vp-name', faction.strategy_name);
   name.title = faction.strategy_name;
@@ -36,7 +60,7 @@ function factionName(faction, withId = true) {
     id.title = faction.strategy_id;
     labels.append(id);
   }
-  identity.append(dot, labels);
+  identity.append(createFactionBadge(faction.faction_index), labels);
   return identity;
 }
 
@@ -55,27 +79,44 @@ function makeStandings(header, host) {
   table.setAttribute('aria-label', '实时流派排行，按存活数、总能量降序排列');
   tableHead(table, [['流派', '按存活数、总能量降序排列'], ...metrics.map(([, label, title]) => [label, title])]);
   const body = table.createTBody();
+  const bar = document.getElementById('dominance-bar');
   const entries = header.factions.map(faction => {
+    const index = faction.faction_index;
     const row = body.insertRow();
+    row.dataset.faction = String(index);
+    teamColors(row, index);
     const rank = el('span', 'vp-rank');
-    const identity = el('div', 'vp-standing-name');
+    const identity = el('button', 'vp-standing-name');
+    identity.type = 'button';
+    identity.setAttribute('aria-label', '高亮' + faction.strategy_name);
     identity.append(rank, factionName(faction));
     row.insertCell().append(identity);
     const cells = metrics.map(() => row.insertCell());
-    return { faction, row, rank, cells };
+    const segment = el('i');
+    segment.style.backgroundColor = getFactionStyle(index).fill;
+    return {faction, row, rank, identity, cells, segment};
   });
   host.replaceChildren(table);
-  return stats => {
-    const ordered = [...entries].sort((a, b) => {
-      const i = a.faction.faction_index, j = b.faction.faction_index;
-      return stats[j].alive - stats[i].alive || stats[j].energy - stats[i].energy || i - j;
-    });
-    ordered.forEach(({ faction, row, rank, cells }, i) => {
+  bar.replaceChildren(...entries.map(entry => entry.segment));
+  return (stats, highlightedFaction) => {
+    const ordered = [...entries].sort((a, b) => compareStandings(stats, a.faction.faction_index, b.faction.faction_index));
+    const population = stats.reduce((sum, entry) => sum + entry.alive, 0);
+    const description = [];
+    ordered.forEach(({faction, row, rank, identity, cells, segment}, i) => {
       if (body.rows[i] !== row) body.insertBefore(row, body.rows[i] || null);
       setText(rank, String(i + 1).padStart(2, '0'));
-      const values = stats[faction.faction_index];
+      const index = faction.faction_index;
+      row.classList.toggle('is-highlighted', index === highlightedFaction);
+      identity.setAttribute('aria-pressed', String(index === highlightedFaction));
+      const values = stats[index];
       metrics.forEach(([key], j) => setText(cells[j], values[key]));
+      segment.style.flexGrow = String(values.alive);
+      segment.hidden = values.alive === 0;
+      const share = population ? Math.round(100 * values.alive / population) : 0;
+      segment.title = faction.strategy_name + ' ' + values.alive + ' 个存活 / ' + share + '%';
+      description.push(segment.title);
     });
+    bar.setAttribute('aria-label', '存活单位占比，' + description.join('，'));
   };
 }
 
@@ -91,8 +132,7 @@ function makeInspector(host) {
   let currentId;
   let identity, status, live, position, energy, fill, resource, action, rule, note;
   const empty = el('div', 'vp-empty-inspector');
-  const reticle = el('span', 'vp-reticle');
-  reticle.setAttribute('aria-hidden', 'true');
+  const reticle = icon('M8 1v3m0 8v3M1 8h3m8 0h3M13 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0z');
   empty.append(reticle, el('span', '', '点击战场单位或事件中的编号查看详情'));
   host.replaceChildren(empty);
 
@@ -107,8 +147,13 @@ function makeInspector(host) {
       currentId = id;
       const heading = el('div', 'vp-unit-head');
       identity = factionName(replay.header.factions[life.faction], false);
-      heading.append(el('strong', 'vp-unit-id', '#' + id), identity);
-      status = el('p', 'vp-unit-status');
+      const clear = el('button', 'vp-clear-selection');
+      clear.type = 'button';
+      clear.id = 'clear-selection';
+      clear.title = '取消追踪';
+      clear.append(icon('M4 4l8 8M12 4l-8 8'), el('span', '', '取消追踪'));
+      status = el('span', 'vp-unit-status');
+      heading.append(identity, el('strong', 'vp-unit-id', '#' + id), status, clear);
       live = el('div', 'vp-unit-live');
       const grid = el('dl', 'vp-fields');
       position = inspectorField(grid, '坐标');
@@ -117,7 +162,6 @@ function makeInspector(host) {
       action = inspectorField(grid, '本 Tick 动作');
       const track = el('div', 'vp-energy-track');
       fill = el('i');
-      fill.style.backgroundColor = replay.header.factions[life.faction].color_hint;
       track.append(fill);
       energy.after(track);
       const ruleBox = el('div', 'vp-rule-box');
@@ -125,11 +169,11 @@ function makeInspector(host) {
       note = el('p', 'vp-rule-note');
       ruleBox.append(el('span', 'vp-rule-label', '命中规则'), rule, note);
       live.append(grid, ruleBox);
-      host.replaceChildren(heading, status, live);
+      host.replaceChildren(heading, live);
     }
     const unit = frame.units.find(unit => unit.id === id);
     live.hidden = !unit;
-    status.hidden = Boolean(unit);
+    status.dataset.state = unit ? 'alive' : frame.tick < life.bornTick ? 'unborn' : life.deathType;
     if (!unit) {
       if (frame.tick < life.bornTick) setText(status, '尚未出生（出生 Tick ' + life.bornTick + '）');
       else if (life.deathTick != null && frame.tick >= life.deathTick)
@@ -137,10 +181,13 @@ function makeInspector(host) {
       else setText(status, '当前帧没有此单位的快照');
       return;
     }
+    setText(status, '存活');
     setText(position, '(' + unit.x + ', ' + unit.y + ')');
     const maxEnergy = replay.header.rules_params.max_energy;
     setText(energy, unit.energy + ' / ' + maxEnergy);
-    fill.style.width = (Math.min(1, unit.energy / maxEnergy) * 100) + '%';
+    const ratio = unit.energy / maxEnergy;
+    fill.style.width = (Math.min(1, ratio) * 100) + '%';
+    fill.style.backgroundColor = ratio < 0.25 ? '#FF5C6C' : ratio < 0.55 ? '#F5B942' : '#4ADE80';
     const tile = frame.resources.find(([x, y]) => x === unit.x && y === unit.y);
     setText(resource, tile ? tile[2] : 0);
     setText(action, actions[unit.action]);
@@ -152,43 +199,50 @@ function makeInspector(host) {
   };
 }
 
-function unitButton(id) {
-  const button = el('button', 'vp-unit-button', '#' + id);
+function unitButton(id, faction) {
+  const button = el('button', 'vp-unit-button');
+  teamColors(button, faction.faction_index);
+  button.append(createFactionBadge(faction.faction_index), '#' + id);
   button.type = 'button';
   button.dataset.unitId = String(id);
-  button.setAttribute('aria-label', '查看单位 #' + id);
+  button.setAttribute('aria-label', '查看' + faction.strategy_name + '单位 #' + id);
   return button;
 }
 
-function eventRow(event) {
+function eventRow(event, replay) {
+  const unit = id => unitButton(id, replay.header.factions[replay.lives.get(id).faction]);
   const row = el('li', 'vp-event');
+  row.dataset.eventX = String(event.x);
+  row.dataset.eventY = String(event.y);
+  row.dataset.eventType = event.type;
   const type = el('span', 'vp-event-type', eventNames[event.type]);
   type.dataset.type = event.type;
   const details = el('span', 'vp-event-detail');
   switch (event.type) {
     case 'ATTACK':
-      details.append(unitButton(event.attacker_id), ' 攻击 ', unitButton(event.target_id), '，造成 ' + event.damage + ' 点伤害');
+      details.append(unit(event.attacker_id), ' 攻击 ', unit(event.target_id), '，造成 ' + event.damage + ' 点伤害');
       break;
     case 'KILL':
-      details.append(unitButton(event.killer_id), ' 击杀 ', unitButton(event.victim_id), '，赏金 ' + event.bounty + '，掉落 ' + event.corpse_drop);
+      details.append(unit(event.killer_id), ' 击杀 ', unit(event.victim_id), '，赏金 ' + event.bounty + '，掉落 ' + event.corpse_drop);
       break;
     case 'STARVE':
-      details.append(unitButton(event.unit_id), ' 能量耗尽');
+      details.append(unit(event.unit_id), ' 能量耗尽');
       break;
     case 'REPRODUCE':
-      details.append(unitButton(event.parent_id), ' 繁殖出 ', unitButton(event.child_id));
+      details.append(unit(event.parent_id), ' 繁殖出 ', unit(event.child_id));
       break;
     case 'BROADCAST':
-      details.append(unitButton(event.emitter_id), ' 发出' + signalNames[event.signal_type] + '信号 #' + event.signal_id);
+      details.append(unit(event.emitter_id), ' 发出' + signalNames[event.signal_type] + '信号 #' + event.signal_id);
       break;
   }
   row.append(type, details, el('span', 'vp-event-coords', '(' + event.x + ', ' + event.y + ')'));
   return row;
 }
 
-function renderEvents(host, events) {
+function renderEvents(host, events, replay, filter) {
   if (!events.length) {
-    if (!host.querySelector('.vp-no-events')) host.replaceChildren(el('p', 'vp-no-events', '当前 Tick 无事件'));
+    const message = filter === 'ALL' ? '当前 Tick 无事件' : '当前 Tick 无' + eventNames[filter] + '事件';
+    host.replaceChildren(el('p', 'vp-no-events', message));
     return;
   }
   const list = el('ol', 'vp-event-list');
@@ -198,7 +252,7 @@ function renderEvents(host, events) {
   function appendBatch() {
     const end = Math.min(events.length, rendered + 20);
     const fragment = document.createDocumentFragment();
-    while (rendered < end) fragment.append(eventRow(events[rendered++]));
+    while (rendered < end) fragment.append(eventRow(events[rendered++], replay));
     list.append(fragment);
     more.hidden = rendered === events.length;
     if (!more.hidden) setText(more, '继续查看（剩余 ' + (events.length - rendered) + ' 条）');
@@ -242,8 +296,8 @@ function deathHeatmap(buckets, maximum) {
     cell.title = '第 ' + (Math.floor(i / 4) + 1) + ' 行第 ' + (i % 4 + 1) + ' 列，死亡 ' + count;
     const strength = maximum ? count / maximum : 0;
     if (count > 0) {
-      cell.style.backgroundColor = 'rgba(244, 191, 103, ' + (0.17 + 0.77 * strength) + ')';
-      if (strength > 0.35) cell.style.color = '#111a19';
+      cell.style.backgroundColor = 'rgba(245, 185, 66, ' + (0.17 + 0.77 * strength) + ')';
+      if (strength > 0.35) cell.style.color = '#1C1406';
     }
     grid.append(cell);
   });
@@ -270,7 +324,7 @@ function renderInsights(host, replay) {
     row.insertCell().textContent = entry.total_harvested;
     row.insertCell().textContent = (entry.avg_lifespan_ticks_x100 / 100).toFixed(2);
     const section = el('section', 'vp-faction-insight');
-    section.style.setProperty('--vp-faction', faction.color_hint);
+    teamColors(section, faction.faction_index);
     const name = el('h3');
     name.append(factionName(faction));
     const details = el('div', 'vp-insight-details');
@@ -283,7 +337,7 @@ function renderInsights(host, replay) {
 
 let cache;
 
-export function renderPanels(replay, tick, selectedId, tab) {
+export function renderPanels(replay, tick, selectedId, tab, filter = 'ALL', highlightedFaction = null) {
   if (!replay) return;
   if (cache?.replay !== replay) {
     cache = {
@@ -295,8 +349,10 @@ export function renderPanels(replay, tick, selectedId, tab) {
     cache.insights.replaceChildren();
   }
   const frame = replay.frames[tick];
-  if (tick !== cache.eventTick) {
-    renderEvents(cache.events, frame.events);
+  if (tick !== cache.eventTick || filter !== cache.filter) {
+    const events = filter === 'ALL' ? frame.events : frame.events.filter(event => event.type === filter);
+    renderEvents(cache.events, events, replay, filter);
+    cache.filter = filter;
     cache.eventTick = tick;
   }
   if (tab === 'insights') {
@@ -306,8 +362,9 @@ export function renderPanels(replay, tick, selectedId, tab) {
     }
     return;
   }
-  if (tick !== cache.liveTick) {
-    cache.standings(replay.stats[tick]);
+  if (tick !== cache.liveTick || highlightedFaction !== cache.highlightedFaction) {
+    cache.standings(replay.stats[tick], highlightedFaction);
+    cache.highlightedFaction = highlightedFaction;
     cache.liveTick = tick;
   }
   if (selectedId !== cache.selectedId || tick !== cache.inspectorTick) {

@@ -42,7 +42,11 @@ test('逐帧保留累计计数，关联子代、饥饿、击杀及首帧阵亡�
     {type: 'STARVE', unit_id: 1, faction: 0, x: 8, y: 8}
   ]};
   summary.total_ticks = 3;
-  const { stats, lives } = load(encode([header, first, second, third, summary]));
+  const { stats, lives, eventIndex } = load(encode([header, first, second, third, summary]));
+  assert.deepEqual(eventIndex.ticksByType, {
+    ALL:[0,1,2], KILL:[2], ATTACK:[2], BROADCAST:[0], REPRODUCE:[1], STARVE:[0,2],
+  });
+  assert.deepEqual(eventIndex.frameSummaries.map(frame => frame.severity), ['BROADCAST','REPRODUCE','KILL']);
   assert.deepEqual(stats.map((row) => row[0]), [
     {alive:1,energy:71,kills:0,deaths:1,births:0,broadcasts:1},
     {alive:2,energy:142,kills:0,deaths:1,births:1,broadcasts:1},
@@ -133,4 +137,61 @@ test('引擎回放各流派末帧的六项统计与 summary 完全相符', {skip
       deaths: team.deaths, births: team.births, broadcasts: team.broadcasts_sent,
     });
   }
+});
+
+test('预索引按类型去重并保留最高严重程度，依据实际排名检测领跑更替与淘汰', () => {
+  const [header, first, summary] = records();
+  const [miner, raider] = first.units;
+  const attack = {type: 'ATTACK', attacker_id: miner.id, attacker_faction: 0,
+    target_id: raider.id, target_faction: 1, x: raider.x, y: raider.y, damage: 28};
+  const kill = {type: 'KILL', killer_id: raider.id, killer_faction: 1, victim_id: miner.id,
+    victim_faction: 0, x: miner.x, y: miner.y, bounty: 20, corpse_drop: 28};
+  first.events.push(attack, {...attack, attacker_id:raider.id, attacker_faction:1,
+    target_id:miner.id, target_faction:0, x:miner.x, y:miner.y});
+  const stronger = {...raider, energy: miner.energy + 1};
+  const second = {...first, tick: 1, units: [miner, stronger], events: []};
+  const tied = {...raider, energy: miner.energy};
+  const third = {...second, tick: 2, units: [miner, tied]};
+  const fourth = {...third, tick: 3, units: [tied], signals: [], events: [attack, kill]};
+  const fifth = {...fourth, tick: 4, events: []};
+  summary.total_ticks = 5;
+  const {ticksByType, milestones, frameSummaries} = load(encode([header, first, second, third, fourth, fifth, summary])).eventIndex;
+  assert.deepEqual(ticksByType, {ALL:[0,3], KILL:[3], ATTACK:[0,3], BROADCAST:[0], REPRODUCE:[], STARVE:[]});
+  assert.deepEqual(frameSummaries, [
+    {count:3, severity:'ATTACK', types:['ATTACK','BROADCAST']},
+    {count:0, severity:null, types:[]}, {count:0, severity:null, types:[]},
+    {count:2, severity:'KILL', types:['KILL','ATTACK']}, {count:0, severity:null, types:[]},
+  ]);
+  assert.deepEqual([...milestones.keys()], [1,2,3]);
+  assert.deepEqual(milestones.get(1).map(m => [m.kind,m.faction]), [['LEAD_CHANGE',1]]);
+  assert.deepEqual(milestones.get(2).map(m => [m.kind,m.faction]), [['LEAD_CHANGE',0]]);
+  assert.deepEqual(milestones.get(3).map(m => [m.kind,m.faction,m.x,m.y]), [
+    ['FIRST_BLOOD',1,miner.x,miner.y], ['ELIMINATION',0,miner.x,miner.y],
+    ['LEAD_CHANGE',1,raider.x,raider.y],
+  ]);
+  const [blood,,lead] = milestones.get(3);
+  for (const name of header.factions.map(f => f.strategy_name)) {
+    assert.ok(blood.detail.includes(name));
+    assert.ok(lead.detail.includes(name));
+  }
+  assert.ok(blood.detail.includes('#1') && blood.detail.includes('#2'));
+});
+
+test('首次击杀与淘汰可发生在结算后的首帧，后续击杀不重复记为首杀', () => {
+  const [header, first, summary] = records();
+  const [miner, raider] = first.units;
+  const killed = {type:'KILL', killer_faction:0, killer_id:miner.id, victim_faction:1,
+    victim_id:raider.id, x:raider.x, y:raider.y, bounty:20, corpse_drop:10};
+  header.factions.push({...header.factions[0], faction_index:2, strategy_id:'third', strategy_name:'第三流派'});
+  summary.rankings.push({...summary.rankings[0], faction_index:2, strategy_id:'third', rank:3});
+  first.units = [miner, {...miner, faction:2, id:3, x:4}];
+  first.events.push(killed);
+  const second = {...first, tick:1, units:[miner], events:[
+    {...killed, victim_faction:2, victim_id:3, x:4, y:miner.y},
+  ]};
+  summary.total_ticks = 2;
+  const {milestones, ticksByType} = load(encode([header, first, second, summary])).eventIndex;
+  assert.deepEqual(milestones.get(0).map(m => m.kind), ['FIRST_BLOOD','ELIMINATION']);
+  assert.deepEqual(milestones.get(1).map(m => [m.kind,m.faction]), [['ELIMINATION',2]]);
+  assert.deepEqual(ticksByType.KILL, [0,1]);
 });
