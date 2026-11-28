@@ -8,6 +8,9 @@ from jsonschema import ValidationError
 
 from .common import BASELINES, ROOT, read_json
 from .engine_loop import run
+from .llm_config import dotenv, load_config
+from .llm_client import OpenAICompatClient, redact
+from .llm_strategist import LLMStrategist, HybridStrategist
 from .strategist import FaultInjectingStrategist, RandomMutator
 from .tournament import DEFAULT_ENGINE
 
@@ -33,9 +36,30 @@ def main(argv=None):
     parser.add_argument("--inject-fault", default="none",
                         choices=("none", "retry_once", "always_invalid", *FaultInjectingStrategist.MODES))
     parser.add_argument("--fault-failures", type=int, help="每次繁殖先注入 N 次，再恢复正常")
+    parser.add_argument("--mutator", choices=("random", "llm", "hybrid"), default="random")
+    parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--llm-base-url")
+    parser.add_argument("--llm-model")
+    parser.add_argument("--llm-timeout", dest="llm_timeout_sec")
+    parser.add_argument("--llm-max-tokens")
+    parser.add_argument("--llm-temperature")
+    parser.add_argument("--llm-max-total-tokens")
+    parser.add_argument("--llm-json-mode", choices=("auto", "on", "off"))
+    parser.add_argument("--llm-http-retries")
+    parser.add_argument("--llm-slots", type=int, nargs="+")
+    argv = sys.argv[1:] if argv is None else argv
+    if any(arg.split("=", 1)[0] == "--llm-api-key" for arg in argv):
+        print("请通过环境变量或 .env 提供 LLM_API_KEY", file=sys.stderr)
+        return 2
     args = parser.parse_args(argv)
     pop = len(args.init_strategies)
+    llm = None
     try:
+        if args.llm_slots and (args.mutator != "hybrid" or any(s < 0 or s >= pop for s in args.llm_slots)):
+            raise ValueError("--llm-slots 仅适用于 hybrid，编号须在种群范围内")
+        settings = dotenv(args.env_file) if args.env_file or args.mutator != "random" else {}
+        if args.mutator != "random":
+            llm = load_config(settings, {k.upper(): v for k, v in vars(args).items() if k.startswith("llm_")})
         params = read_json(args.rules_json) if args.rules_json else {}
         for entry in args.rules_param:
             key, value = entry.split("=", 1)
@@ -47,19 +71,28 @@ def main(argv=None):
         run_id = args.run_id if args.run_id is not None else f"offline_{args.evolution_seed}"
         root = args.out_dir if args.out_dir else ROOT / "evolver/runs" / run_id
         strategist = RandomMutator()
+        if llm:
+            strategist = LLMStrategist(OpenAICompatClient(llm), root)
+            if args.mutator == "hybrid":
+                strategist = HybridStrategist(strategist, args.llm_slots)
         if args.inject_fault != "none":
+            if llm:
+                raise ValueError("--inject-fault 仅适用于 random，LLM 故障由 Mock 服务模拟")
             mode = {"retry_once": "priority", "always_invalid": "priority"}.get(args.inject_fault, args.inject_fault)
             n = 1 if args.inject_fault == "retry_once" and args.fault_failures is None else args.fault_failures
             strategist = FaultInjectingStrategist(strategist, mode, n)
-        stats = run(config=config, seed=args.evolution_seed, run_id=run_id, root=root,
+        stats = run(mutator_mode=args.mutator, llm_model=llm.model if llm else None, config=config, seed=args.evolution_seed, run_id=run_id, root=root,
                     initial_paths=args.init_strategies, engine=args.engine_bin.resolve(), workers=args.workers,
                     save_replays=not args.no_save_replays, preflight=not args.no_engine_validation, strategist=strategist)
     except (ValueError, OSError, ValidationError) as exc:
-        print(f"演化失败：{exc.message if isinstance(exc, ValidationError) else exc}", file=sys.stderr)
+        message = exc.message if isinstance(exc, ValidationError) else str(exc)
+        print("演化失败：" + redact(message, llm.api_key if llm else ""), file=sys.stderr)
         return 2
     s = stats["summary"]
     print(f"完成 {s['completed_generations']} 代 / {s['total_matches']} 场；"
           f"拦截 {s['total_validation_rejections']} 次，回退 {s['total_fallbacks']} 次；"
           f"最终冠军 {s['final_champion']['strategy_id']}。\n{root.resolve() / 'generation_stats.json'}")
+    if llm:
+        usage = read_json(root / "llm_usage.json")
+        print(f"请求 {usage['total_requests']} 次，累计 {usage['total_tokens']} Token。{root.resolve() / 'llm_usage.json'}")
     return 0
-

@@ -5,6 +5,7 @@ import random
 import re
 from copy import deepcopy
 from pathlib import Path
+from datetime import datetime, timezone
 
 from .common import BASELINES, read_json, validator, write_json, write_text
 from .reporter import build_report, markdown, rank_key, rule_diff
@@ -51,6 +52,9 @@ def breed(population, report, strategist, seed, next_gen, elite_count, retries, 
                                       next_gen, rng, attempts, previous.copy(), frozenset(used))
                 try:
                     proposal = strategist.propose(ctx)
+                    origin = proposal.metadata.get("origin", "mutated")
+                    if origin not in ("llm", "mutated"):
+                        raise ValueError("unknown proposal origin")
                     candidate = require_valid(proposal.candidate, gate)
                     if candidate["generation"] != next_gen:
                         raise ValueError("incorrect child generation")
@@ -59,6 +63,14 @@ def breed(population, report, strategist, seed, next_gen, elite_count, retries, 
                     sources = {s["id"]: s for s in (parent, *elites) if s}
                     if not candidate["parent_ids"] or any(sid not in sources for sid in candidate["parent_ids"]):
                         raise ValueError("parent_ids must identify the supplied parent or elites")
+                    if origin == "llm":
+                        if candidate["parent_ids"][0] != parent["id"]:
+                            raise ValueError("first parent_ids entry must be the primary parent")
+                        if candidate["id"] in {r["strategy_id"] for r in report["standings"]}:
+                            raise ValueError("child ID collides with previous generation")
+                        diff = rule_diff(parent, candidate)
+                        if not any(diff[k] for k in ("added_rules", "removed_rules", "modified_rules")):
+                            raise ValueError("unchanged primary parent rules")
                     primary = sources[candidate["parent_ids"][0]]
                     if candidate["rules"] == primary["rules"]:
                         raise ValueError("unchanged primary parent rules")
@@ -66,10 +78,12 @@ def breed(population, report, strategist, seed, next_gen, elite_count, retries, 
                     child = require_valid(candidate, gate)
                 except Exception as exc:
                     # The strategy plugin is an isolation boundary. Record one rejection per proposal.
-                    previous = [f"{type(exc).__name__}: {exc}"]
-                    errors.append(f"attempt {attempts}: {previous[0]}"[:500])
+                    message = f"{type(exc).__name__}: {exc}"
+                    if hasattr(strategist, "safe_error"):
+                        message = strategist.safe_error(message)
+                    previous = message.split(" | ")
+                    errors.append(f"attempt {attempts}: {message}"[:500])
                     continue
-                origin = "mutated"
                 outcome = "accepted" if attempts == 1 else "retried_accepted"
                 break
             else:
@@ -91,7 +105,20 @@ def champion(generation, row):
 
 
 def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_replays=True,
-        preflight=True, strategist=None):
+        preflight=True, strategist=None, mutator_mode: str = "random", llm_model: str | None = None,
+        created_at: str | None = None):
+    if mutator_mode not in ("random", "llm", "hybrid"):
+        raise ValueError("未知演化模式")
+    config = dict(config)
+    if mutator_mode != "random":
+        if strategist is None or not isinstance(llm_model, str) or not llm_model.strip():
+            raise ValueError("LLM 演化需要已配置的策略师与模型")
+        config["llm_model"] = llm_model
+    elif "llm_model" in config:
+        config["llm_model"] = None
+    if created_at is None:
+        created_at = ("1970-01-01T00:00:00Z" if mutator_mode == "random" else
+                      datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
     validator("generation_stats", "run_config").validate(config)
     p = len(initial_paths)
     if (p != config["population_size"] or config["factions_per_match"] > p or config["elite_count"] > p
@@ -120,9 +147,9 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
     summary = dict(completed_generations=0, total_matches=0, total_mutations_attempted=0,
                    total_validation_rejections=0, total_fallbacks=0)
     # Reproducible creation epoch. Operational wall-clock times do not enter the run.
-    stats = dict(schema_version="1.0.0", run_id=run_id, created_at="1970-01-01T00:00:00Z",
+    stats = dict(schema_version="1.0.0", run_id=run_id, created_at=created_at,
                  engine_version="sha256-" + hashlib.sha256(engine.read_bytes()).hexdigest()[:32],
-                 mutator_mode="random", evolution_seed=seed, config=config, generations=[], summary=summary)
+                 mutator_mode=mutator_mode, evolution_seed=seed, config=config, generations=[], summary=summary)
     best_key = None
     for gen in range(config["generations"]):
         dirname = f"gen_{gen:03d}"
@@ -161,9 +188,12 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
             validator("generation_stats", "run_summary").validate(summary)
         write_json(root / dirname / "report.json", report)
         write_text(root / dirname / "report.md", markdown(report))
+        if hasattr(strategist, "checkpoint"):
+            strategist.checkpoint()
         write_json(root / "generation_stats.json", stats)
         if gen + 1 < config["generations"]:
+            if mutator_mode != "random":
+                report = dict(report, rules_params=config["rules_params"])
             population, origins, mutations = breed(population, report, strategist, seed, gen + 1,
                                                    config["elite_count"], config["max_retries"], gate)
     return stats
-

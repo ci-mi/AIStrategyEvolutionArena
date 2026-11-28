@@ -3,7 +3,7 @@ const validators = new WeakMap();
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const fail = (message) => { throw new Error(message); };
 
-function schemaValidator(schema) {
+export function schemaValidator(schema) {
   if (validators.has(schema)) return validators.get(schema);
   const references = new Map();
   function compile(node) {
@@ -28,22 +28,26 @@ function schemaValidator(schema) {
         check(value, path);
       };
     }
-    if (own(node, 'const')) return (v, p) => {
+    if (own(node, 'const')) return (v, p, raw) => {
       if (v !== node.const) fail(p + ' 应为 ' + node.const);
     };
+    if (Array.isArray(node.type) && node.type.includes('null')) {
+      const check = compile({...node, type: node.type.find(type => type !== 'null')});
+      return (v, path, raw) => { if (v !== null) check(v, path, raw); };
+    }
     if (node.type === 'object') {
       const properties = new Map(Object.entries(node.properties ?? {}).map(([k, n]) => [k, compile(n)]));
       const required = new Set(node.required ?? []);
       const extra = typeof node.additionalProperties === 'object' ? compile(node.additionalProperties) : null;
-      return (v, p) => {
+      return (v, p, raw) => {
         if (v === null || typeof v !== 'object' || Array.isArray(v)) fail(p + ' 应为对象');
         for (const [key, check] of properties) {
-          if (own(v, key)) check(v[key], p + '.' + key);
+          if (own(v, key)) check(v[key], p + '.' + key, raw?.[key]);
           else if (required.has(key)) fail(p + '.' + key + ' 缺失');
         }
         for (const key of Object.keys(v)) {
           if (properties.has(key)) continue;
-          if (extra) extra(v[key], p + '.' + key);
+          if (extra) extra(v[key], p + '.' + key, raw?.[key]);
           else if (node.additionalProperties === false) fail(p + '.' + key + ' 是未声明字段');
         }
       };
@@ -51,30 +55,39 @@ function schemaValidator(schema) {
     if (node.type === 'array') {
       const prefix = (node.prefixItems ?? []).map(compile);
       const item = node.items ? compile(node.items) : null;
-      return (v, p) => {
+      return (v, p, raw) => {
         if (!Array.isArray(v)) fail(p + ' 应为数组');
         if (v.length < node.minItems || v.length > node.maxItems) fail(p + ' 数组长度超出契约范围');
         for (let i = 0; i < v.length; i++) {
           const check = prefix[i] ?? item;
-          if (check) check(v[i], p + '[' + i + ']');
+          if (check) check(v[i], p + '[' + i + ']', raw?.[i]);
         }
       };
     }
     if (node.type === 'string') {
       const pattern = node.pattern ? new RegExp(node.pattern, 'u') : null;
-      return (v, p) => {
-        if (typeof v !== 'string' || (node.minLength === 1 && v.length === 0)) fail(p + ' 应为有效字符串');
+      return (v, p, raw) => {
+        if (typeof v !== 'string' || (node.minLength && !v.length) || (node.maxLength && [...v].length > node.maxLength)) fail(p + ' 应为有效字符串');
         if (pattern && !pattern.test(v)) fail(p + ' 格式错误');
         if (node.enum && !node.enum.includes(v)) fail(p + ' 值未知，应为 ' + node.enum.join(' / '));
       };
     }
-    if (node.type === 'boolean') return (v, p) => {
+    if (node.type === 'boolean') return (v, p, raw) => {
       if (typeof v !== 'boolean') fail(p + ' 应为布尔值');
     };
-    if (node.type === 'integer' || Array.isArray(node.type) && node.type.includes('integer')) {
-      const nullable = Array.isArray(node.type) && node.type.includes('null');
-      return (v, p) => {
-        if (nullable && v === null) return;
+    if (node.type === 'number') return (v, p, raw) => {
+      if (!Number.isFinite(v) || v < node.minimum || v > node.maximum ||
+          (raw !== undefined && ((v === node.minimum && compareToBound(raw,node.minimum) < 0) ||
+           (v === node.maximum && compareToBound(raw,node.maximum) > 0)))) fail(p + ' 应为范围内的数值');
+    };
+    if (node.type === 'integer') {
+      return (v, p, raw) => {
+        if (raw !== undefined) {
+          const {negative, digits, zeros} = decimalInteger(raw, p);
+          if (node.maximum === Number(0xffffffffffffffffn) &&
+              (negative || digits.length + zeros > 20 || BigInt(digits + '0'.repeat(zeros)) > 0xffffffffffffffffn))
+            fail(p + ' 超出 uint64 范围');
+        }
         if (!Number.isInteger(v) || v < node.minimum || v > node.maximum) fail(p + ' 应为契约范围内的整数');
       };
     }
@@ -89,6 +102,21 @@ function schemaValidator(schema) {
 // All numeric fields in the replay schema are integers; check decimal and
 // exponent spellings directly when they occur, skipping strings.
 const jsonTokens = /"(?:[^"\\]|\\.)*"(?:\s*:)?|[{}\[\]]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+// Stats number bounds are nonnegative integers. Check the exact decimal spelling
+// when binary floating-point rounding could put a value on the boundary.
+function compareToBound(raw, bound) {
+  const [,sign,whole,fraction='',exponent='0'] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return -Math.sign(bound);
+  if (sign) return -1;
+  if (bound === 0) return 1;
+  const target = String(bound);
+  const places = digits.length - fraction.length + Number(exponent);
+  if (places !== target.length) return Math.sign(places - target.length);
+  const integer = digits.slice(0,places).padEnd(places,'0');
+  if (integer !== target) return integer < target ? -1 : 1;
+  return /[1-9]/.test(digits.slice(places)) ? 1 : 0;
+}
 function decimalInteger(raw, field) {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
   if (!match) fail(field + ' 应为整数');

@@ -40,3 +40,17 @@ node viewer/tests/browser.mjs --long
 `benchmark.mjs` 重复解析真实基线 100 次，并用六个待机流派、128×16 地图与最大 uint64 种子生成两份 5000 Tick 回放，比较 SHA256 并验证末帧。解析计时含逐行校验、流派累计统计与单位生命周期索引。`browser.mjs --long` 额外验证这份长回放的种子、末帧、六个流派和 96 个热区格。验收截图、隔离浏览器配置及压测产物位于 Git 忽略的 `viewer/build/`。
 
 回放在内存中解析并保留所有帧，以支持即时回溯。5000 Tick 压测每帧含 6 个单位；相同帧数下，密集资源、单位与信号会增加文件大小和内存消耗。
+
+## 演化分析
+
+顶栏进入“演化分析”，打开运行目录的 `generation_stats.json`，或点击“载入示例统计”。从本地拖入单个统计文件即可查看曲线、谱系、变异结果、完整拦截原因和规则变动概要。图例可显隐谱系。点击曲线节点或选择代数，再点排行中的策略即可读到该槽位的父代、理由和规则变化。
+
+要查看逐字段 Diff 与联动播放，请从仓库根目录启动静态服务并保留运行目录结构。例如完成后端 README 的 Mock 演练后，可打开 [Mock 演化分析](http://127.0.0.1:8765/viewer/?stats=../evolver/runs/mock_demo/generation_stats.json)。统计文件和回放查询参数可以同时指定，初始显示统计，顶栏可切回已读入的回放。点击“观看本代回放”按统计文件所在目录解析路径并自动播放。单文件模式会给出应拖入的回放相对路径。契约示例只随附概要差异。
+
+```powershell
+node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs
+node viewer/tests/benchmark.mjs
+node viewer/tests/browser.mjs --long
+```
+
+浏览器验收会在忽略的 `viewer/build/analysis-*` 中，用本地 Mock 和真实引擎生成三代混合运行。它验证实际策略差异、示例及缺失文件降级、损坏拖入后保留状态、代表性回放自动播放，并检查浏览器控制台和未捕获异常。

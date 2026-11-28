@@ -1,0 +1,45 @@
+.mode-switch, #legend, .evo-section header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.mode-switch { margin-right: auto; }
+.mode-switch button[aria-pressed=true], #legend button[aria-pressed=true] { border-color: var(--amber); }
+#evolution { padding: 0 clamp(14px,2vw,36px) 24px; }
+#stats-content { display: grid; gap: 12px; }
+#overview { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+#overview, .evo-section { padding: 14px 18px; }
+#overview dl { margin: 0; min-width: 4em; }
+#overview dt, .evo-section small { color: var(--muted); font-size: 12px; }
+#overview dd { margin: 3px 0 0; overflow-wrap: anywhere; font-weight: 600; }
+.evo-section { min-width: 0; }
+.evo-section h2 { margin-right: auto; }
+.evo-section select { font: inherit; padding: 5px; color: var(--ink); background: var(--bg); }
+#legend { margin-top: 8px; }
+#legend button, #legend button[aria-pressed=true] { border-left: 4px solid var(--lineage); }
+#legend button[aria-pressed=false] { opacity: .65; }
+#curve { width: 100%; height: auto; max-height: 235px; display: block; }
+#curve text { fill: var(--muted); font-size: 12px; }
+#curve [role=button] { cursor: pointer; }
+.evo-table { overflow-x: auto; }
+.evo-table table { width: 100%; border-collapse: collapse; }
+.evo-table td, .evo-table th { text-align: left; padding: 7px; border-bottom: 1px solid var(--line); }
+.evo-table td:last-child { overflow-wrap: anywhere; }
+.evo-table tr[aria-selected=true] { background: #24332f; }
+.evo-table button { text-align: left; }
+.origin { border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; white-space: nowrap; }
+#ancestry { color: var(--amber); overflow-wrap: anywhere; }
+#rationale, #rule-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#diff-summary span { display: inline-block; margin-right: 16px; }
+.added { color: #8dd7b0; }
+.removed { color: #ffa5a1; }
+.modified { color: var(--amber); }
+#rule-details article { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+#rule-details pre { font: 12px/1.5 var(--mono); margin: 4px 0; }
+@media (max-width:700px) {
+    .topbar { flex-wrap: wrap; height: auto; padding-block: 7px; }
+    .mode-switch { margin-right: 0; }
+    .evo-section, #overview { padding: 10px; }
+    .evo-table th,.evo-table td { min-width: 64px; }
+}

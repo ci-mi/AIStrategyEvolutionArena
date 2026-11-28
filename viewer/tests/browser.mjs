@@ -1,8 +1,8 @@
 // Run against an installed Chromium browser. No driver, npm packages or external server.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,mkdtemp,readdir} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,17 +22,47 @@ const browser=process.env.VIEWER_BROWSER || [
 ].find(existsSync);
 assert(browser,'Set VIEWER_BROWSER to a Chromium executable');
 await mkdir(evidence,{recursive:true});
-let missing=false;
+const run=await mkdtemp(path.join(evidence,'analysis-'));
+const fixture=spawnSync(path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python'),['-B','-c',[
+    'import sys, threading',
+    'from evolver.mock_server import server',
+    'from evolver.cli import main',
+    'with server() as mock:',
+    '    thread = threading.Thread(target=mock.serve_forever, daemon=True)',
+    '    thread.start()',
+    '    try:',
+    '        code = main(["--mutator","hybrid","--llm-base-url",f"http://127.0.0.1:{mock.server_port}/v1","--llm-model","browser-mock","--out-dir",sys.argv[1],"--generations","3","--seeds-per-gen","2","--rules-param","max_ticks=25","--run-id","viewer_mock"])',
+    '    finally:',
+    '        mock.shutdown()',
+    '    sys.exit(code)'
+].join('\n'),run],{cwd:root,encoding:'utf8',env:{...process.env,LLM_API_KEY:'',LLM_MAX_TOTAL_TOKENS:'100000',PYTHONIOENCODING:'utf-8'}});
+assert.equal(fixture.status,0,fixture.stderr);
+const stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
+const sampleStats='contracts/examples/sample_generation_stats.json';
+let missing=false, missingStrategy=null;
 const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
+    // Mirror the directory listings of the documented python -m http.server workflow.
+    const directory = pathname.startsWith('/fixture/') ? path.join(run,pathname.slice(9)) : path.join(root,pathname.slice(1));
+    if (pathname.endsWith('/') && pathname!=='/viewer/' &&
+        (['/','/contracts/examples/','/engine/','/engine/build/','/engine/build/reproducibility/'].includes(pathname) ||
+         /^\/fixture\/(?:replays\/|gen_\d+\/(?:strategies\/)?)?$/.test(pathname))) {
+        const entries=await readdir(directory,{withFileTypes:true});
+        const names=entries.filter(f=>pathname+f.name!==missingStrategy && !(missing && pathname+f.name==='/'+realPath))
+            .map(f=>encodeURIComponent(f.name)+(f.isDirectory()?'/':''));
+        res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end('<title>Directory listing for '+pathname+
+            '</title>'+names.map(n=>'<a href="'+n+'">'+n+'</a>').join(''));
+        return;
+    }
     const name=pathname==='/viewer/' ? 'viewer/index.html' : pathname.slice(1);
     const permitted=/^viewer\/(?:index\.html|[\w-]+\.css|src\/[\w-]+\.js)$/.test(name)
-        || [realPath,examplePath,'contracts/replay_frame.schema.json'].includes(name);
-    if (!permitted || (missing && name===realPath)) {res.writeHead(404).end();return;}
+        || [realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json'].includes(name)
+        || /^fixture\/(?:generation_stats\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
+    if (!permitted || pathname===missingStrategy || (missing && name===realPath)) {res.writeHead(404).end();return;}
     try {
-        const data=await readFile(path.join(root,name));
+        const data=await readFile(name.startsWith('fixture/') ? path.join(run,name.slice(8)) : path.join(root,name));
         const types={'.js':'text/javascript','.html':'text/html','.css':'text/css','.json':'application/json'};
-        res.writeHead(200,{'Content-Type':(types[path.extname(name)]||'text/plain')+'; charset=utf-8','Cache-Control':'no-store'}).end(data);
+        res.writeHead(200,{'Link':'<./>; rel="index"','Content-Type':(types[path.extname(name)]||'text/plain')+'; charset=utf-8','Cache-Control':'no-store'}).end(data);
     } catch {res.writeHead(404).end();}
 });
 server.listen(0,'127.0.0.1');
@@ -53,7 +83,7 @@ proc.stdio[4].on('data',chunk=>{
         if (m.id && pending.has(m.id)) {pending.get(m.id)(m);pending.delete(m.id);}
         if (m.method==='Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.text);
         if (m.method==='Runtime.consoleAPICalled' && m.params.type==='error') errors.push(JSON.stringify(m.params.args));
-        if (m.method==='Log.entryAdded' && m.params.entry.level==='error') errors.push(m.params.entry.text);
+        if (m.method==='Log.entryAdded' && m.params.entry.level==='error') errors.push({url:m.params.entry.url,message:m.params.entry.text});
     }
 });
 function send(method,params={},sessionId=session) {
@@ -192,11 +222,68 @@ try {
         assert.deepEqual(errors,[]);
         console.log('5000-tick real replay: 128x16 board, 6 factions, exact uint64 seed, last frame and 96 heatmap cells passed');
     }
+    await metrics(1280,800,1);
+    await send('Page.navigate',{url:url+'?replay=../'+realPath+'&stats=../fixture/generation_stats.json'});
+    await until(el('overview')+'?.textContent.includes("browser-mock")');
+    assert(await evaluate(el('battlefield')+'.hidden'));
+    assert((await content('overview')).includes('viewer_mock'));
+    const change = (id,value)=>evaluate(el(id)+'.value='+JSON.stringify(value)+';'+el(id)+'.dispatchEvent(new Event("change"))');
+    const nodes = () => evaluate('document.querySelectorAll("#curve [role=button]").length');
+    assert.equal(await nodes(),9);
+    await evaluate('document.querySelector("#legend button").click()');
+    assert.equal(await nodes(),6);
+    await evaluate('document.querySelector("#legend button").click()');
+    const curveBefore=await evaluate('document.querySelector("#curve polyline").getAttribute("points")');
+    await change('metric','avg_score');
+    assert.notEqual(await evaluate('document.querySelector("#curve polyline").getAttribute("points")'),curveBefore);
+    await evaluate('document.querySelectorAll("#curve [role=button]")[2].dispatchEvent(new MouseEvent("click"))');
+    assert.equal(await evaluate(el('generation')+'.value'),'2');
+    await change('generation','1');
+    const index=stats.generations[1].standings.findIndex(r=>r.origin==='llm');
+    assert(index>=0);
+    await evaluate('document.querySelectorAll("#audit-rows button")['+index+'].click()');
+    await until(el('rule-details')+'.textContent.includes("weight")');
+    assert.equal(await content('rationale'),stats.generations[1].standings[index].rationale);
+    assert((await content('ancestry')).includes(stats.generations[1].standings[index].parent_ids[0]));
+    await snap('evolution.png');
+    await click('watch');
+    await until(el('status')+'.textContent.includes("gen_001.jsonl") && Number('+el('tick')+'.textContent)>0');
+    assert(await evaluate(el('evolution')+'.hidden'));
+    await click('stats-mode');
+    // Reload a partially copied run: the index remains valid while one companion is absent.
+    missingStrategy='/fixture/'+stats.generations[1].standings[index].strategy_path;
+    await send('Page.navigate',{url:url+'?stats=../fixture/generation_stats.json'});
+    await until(el('overview')+'?.textContent.includes("browser-mock")');
+    await change('generation','1');
+    await evaluate('document.querySelectorAll("#audit-rows button")['+index+'].click()');
+    await until(el('rule-details')+'.textContent.includes("已保留概要")');
+    assert((await content('diff-summary')).includes('修改'));
+    assert.equal((await fetch(new URL(missingStrategy,url))).status,404);
+    missingStrategy=null;
+    await click('sample-stats');
+    await until(el('overview')+'.textContent.includes("sample_offline_run")');
+    await change('generation','1');
+    await until(el('rule-details')+'.textContent.includes("概要差异")');
+    assert((await content('audit-rows')).includes('WARP'));
+    await evaluate(`(()=>{const dt=new DataTransfer();dt.items.add(new File(['{bad'], 'bad.json'));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt}))})()`);
+    await until(el('status')+'.classList.contains("error")');
+    assert((await content('overview')).includes('sample_offline_run'));
+    assert.equal(await evaluate(el('generation')+'.value'),'1');
+    await evaluate(`(async()=>{const dt=new DataTransfer();dt.items.add(new File([await (await fetch('../fixture/generation_stats.json')).text()], 'local.json'));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt}))})()`);
+    await until(el('status')+'.textContent.includes("local.json")');
+    await change('generation','2');
+    await click('watch');
+    assert((await content('status')).includes(stats.generations[2].representative_replay));
+    assert.deepEqual(errors,[],'analysis console and runtime');
+    console.log('Hybrid run: chart, legend, selection, audit, parent and child Diff, autoplay, sample, local and corrupt drop passed; console errors=0, uncaught=0');
+    console.log('Validated run: '+run);
+    await click('replay-mode');
     missing=true;
     await click('demo');await until(el('status')+'.textContent.includes("已载入契约示例")');
     assert.equal(await evaluate(el('timeline')+'.max'),'0');
-    assert(errors.every(s=>s.includes('404')),'expected only the deliberately missing HTTP asset');
-    console.log('Missing engine fixture: HTTP 404 fallback passed');
+    assert.equal((await fetch(new URL('../'+realPath,url))).status,404);
+    assert.deepEqual(errors,[], 'including the missing engine fixture');
+    console.log('Missing engine file verified (HTTP 404); browser fallback passed; all console errors=0, uncaught=0');
 } finally {
     try {await send('Browser.close',{},null);}catch{}
     proc.kill();server.closeAllConnections();server.close();

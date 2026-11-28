@@ -1,4 +1,4 @@
-# 阶段 3 离线演化器
+# 策略演化器
 
 从仓库根目录启动。需要 Python 3.10+、项目虚拟环境中的 `jsonschema` 和已经构建的 `engine/build/arena_sim.exe`（Linux/macOS 为 `arena_sim`）。演化器使用本地 JSON 契约、标准库线程池和引擎子进程。测试额外使用 `pytest`。
 
@@ -35,7 +35,7 @@ Get-FileHash evolver/runs/review-one/generation_stats.json,evolver/runs/review-f
 - 独胜按引擎的 `winner_faction` 计数；并列第一只在胜者为 null 时计平。胜率保留四位小数。寿命是各场 `avg_lifespan_ticks_x100` 的均值除以 100，单位为 Tick。按均分、胜率、击杀数、采集量降序选精英，最后以槽位升序决胜。跨代最佳完全同键时保留最早一代。
 - 精英保留原 ID 和策略内容，策略文件中的 `generation` 表示其产生代。普通变异以本槽位上代策略为主父代，交叉时另记录实际供体 ID。每次增删或调整 1–2 条规则。前五高频规则仅统计用户定义的正命中规则；回退待机占比的分母包含全部命中。死亡高峰列出所有并列最多的非零桶。
 - `total_mutations_attempted` 包括每次重试；`total_validation_rejections` 每个失败提案计一次，包含策略师运行时异常；`total_fallbacks` 每个实际回退的槽位计一次。每代的 `mutations` 记录形成本代的操作。
-- 为支持完整文件哈希比对，`created_at` 使用固定 UTC 复现纪元 `1970-01-01T00:00:00Z`。有回放时从实际回放头读取 `engine_version`；纯跑批时记录引擎二进制的 SHA-256 前 32 位十六进制指纹。比较两轮文件时请使用同一运行 ID、引擎、参数和 Python 环境。
+- 离线 random 模式为支持完整文件哈希比对，`created_at` 使用固定 UTC 复现纪元 `1970-01-01T00:00:00Z`。有回放时从实际回放头读取 `engine_version`；纯跑批时记录引擎二进制的 SHA-256 前 32 位十六进制指纹。比较两轮文件时请使用同一运行 ID、引擎、参数和 Python 环境。
 
 ## 产物
 
@@ -56,3 +56,36 @@ foreach ($mode in 'retry_once','broken_json','always_invalid','duplicate_id','ex
 
 策略师扩展入口为 `BaseStrategist.propose(context) -> Proposal`。上下文包含完整上代战报、槽位、主父代与精英池快照、目标代、确定性 RNG、从 1 起的尝试序号、上次错误以及已占用 ID。返回策略对象或 JSON 文本、中文理由和可选元信息。通过 `engine_loop.run(..., strategist=...)` 注入实现。提案统一经过契约、语义和谱系检查；策略师异常进入同一条重试与回退流程。引擎超时、退出码异常或摘要损坏会终止本次运行并报告对局、种子及槽位。
 
+## LLM 与混合演化
+
+从仓库根目录运行。可把 `.env.example` 中一组配置填写在本机 `.env`，或通过进程环境变量设置。CLI 覆盖值优先于进程环境，进程环境优先于配置文件。用 `--env-file <path>` 可指定文件。远程服务需要 `LLM_API_KEY`，回环服务允许空密钥。模型与端点都需要指定。
+
+零费用联调时，先在一个终端启动本地 Mock，在第二个终端执行演化。Mock 从战报 Prompt 读取主父代并改变首条规则的权重。用新的运行 ID 可以保留每次结果。
+
+```powershell
+.\.venv\Scripts\python.exe -B -m evolver.mock_server --port 8766
+```
+
+```powershell
+.\.venv\Scripts\python.exe -B -m evolver --mutator llm --llm-base-url http://127.0.0.1:8766/v1 --llm-model local-mock --run-id mock_demo --generations 5 --seeds-per-gen 3 --rules-param max_ticks=25
+```
+
+`--mutator hybrid` 默认让模型负责当代排名最低的非精英槽位，其余非精英使用随机变异。可用 `--llm-slots 0 2` 按固定槽位指定；精英始终原样保留。模型输出通过与离线模式相同的策略门禁，重试时收到上次校验问题。耗尽尝试后使用已验证的父代。真实服务填好配置后可直接运行：
+
+```powershell
+.\.venv\Scripts\python.exe -B -m evolver --mutator llm --run-id live_review --generations 6 --seeds-per-gen 5 --rules-param max_ticks=250
+```
+
+| 配置 | 默认值 | CLI 覆盖 |
+|---|---:|---|
+| LLM_BASE_URL、LLM_MODEL | 必填 | `--llm-base-url`、`--llm-model` |
+| LLM_TIMEOUT_SEC | 60 秒 | `--llm-timeout` |
+| LLM_MAX_TOKENS | 2048 | `--llm-max-tokens` |
+| LLM_TEMPERATURE | 0.7 | `--llm-temperature` |
+| LLM_MAX_TOTAL_TOKENS | 100000，0 关闭限制 | `--llm-max-total-tokens` |
+| LLM_JSON_MODE | auto | `--llm-json-mode auto/on/off` |
+| LLM_HTTP_RETRIES | 2 | `--llm-http-retries` |
+
+`--max-retries` 控制每个非精英槽位收到无效提案后可重试的次数。`--llm-http-retries` 独立控制单次提案的超时、连接失败、429 和临时服务错误重试。auto 遇到 400 或 422 会撤去 response_format，再次调用沿用这个选择。
+
+每个检查点在运行根目录原子写入 `llm_usage.json`。每次 HTTP 尝试或预算拦截追加到目标子代的 `gen_NNN/llm_trace.jsonl`。成功数指收到可读补全，提案是否通过规则门禁请查 `mutations[].outcome`。预算拦截单独计数。401、403 或 404 会关闭本次运行对该端点的后续请求，后续受影响的提案计入 endpoint_blocks。请求前以 UTF-8 字节数和协议余量预留输入额度，并按剩余额度降低 max_tokens。完整回执按供应商 usage 结算，缺失时按长度估算；超时或无法解析的回执保守计费。模型隐藏提示和供应商计费规则只能以服务端回执核实。LLM 与混合模式写入实际模型名和 UTC 运行时间。

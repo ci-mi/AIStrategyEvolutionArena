@@ -8,14 +8,17 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./styles.css">
 <link rel="stylesheet" href="./panels.css">
+<link rel="stylesheet" href="./evolution.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>策略竞技场</h1><span class="workspace-name">观战回放</span></div>
-  <div class="loaders"><button id="demo" type="button">载入示例</button><button id="open" class="primary" type="button"><span aria-hidden="true">↥</span> 打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>策略竞技场</h1></div>
+  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true">战场回放</button><button id="stats-mode" aria-pressed="false">演化分析</button></nav>
+  <div class="loaders" id="stats-loaders" hidden><button id="sample-stats">载入示例统计</button><button id="open-stats" class="primary">打开统计</button><input id="stats-file" type="file" accept=".json,application/json" hidden></div>
+  <div class="loaders" id="replay-loaders"><button id="demo" type="button">载入示例</button><button id="open" class="primary" type="button"><span aria-hidden="true">↥</span> 打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
 </header>
 <div class="sourcebar"><span id="status" role="status">等待加载回放</span><span class="seed">Seed <b id="seed">—</b></span></div>
-<main>
+<main id="battlefield">
   <section class="battle panel" aria-labelledby="field-heading">
     <div class="section-head"><h2 id="field-heading"><span class="crosshair" aria-hidden="true"></span>战术地图</h2><div class="field-meta"><span id="dimensions">—</span><span id="population">存活 —</span></div></div>
     <div class="stage">
@@ -50,6 +53,18 @@
     <div id="insights" hidden></div>
   </aside>
 </main>
-<div id="drop-hint" hidden>松开以加载回放</div>
+<section id="evolution" aria-label="演化分析" hidden>
+  <p id="stats-empty">打开 generation_stats.json 或载入示例统计以查看演化结果。</p>
+  <div id="stats-content" hidden>
+    <div id="overview" class="panel"></div>
+    <section class="panel evo-section"><header><h2>谱系表现</h2><label>指标 <select id="metric"><option value="win_rate">胜率 (%)</option><option value="avg_score">平均分</option></select></label></header>
+      <div id="legend"></div><svg id="curve" viewBox="0 0 900 200" role="group" aria-label="各代谱系表现"></svg>
+      <small>○ 初始　◇ 精英　● 演化　△ 回退</small></section>
+    <section class="panel evo-section"><header><h2>排行与变异审计</h2><label>代数 <select id="generation"></select></label><button id="watch">观看本代回放</button></header>
+      <div class="evo-table"><table><thead><tr><th>名次</th><th>策略 / 谱系</th><th>来源</th><th>胜率</th><th>平均分</th><th>变异结果 / 尝试次数</th><th>拦截原因</th></tr></thead><tbody id="audit-rows"></tbody></table></div></section>
+    <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2></header><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
+  </div>
+</section>
+<div id="drop-hint" hidden>松开以加载回放或演化统计</div>
 <script type="module" src="./src/app.js"></script>
 </body></html>
