@@ -1,3 +1,4 @@
+import {studioView} from './studio_view.js';
 import {optionalArtifacts,hasDirectoryIndex} from './optional_artifacts.js';
 import {parseStats} from './stats_parser.js';
 import {evolutionView} from './evolution_view.js';
@@ -162,17 +163,21 @@ function schema() {
 let mode='replay', replayLabel='等待加载回放', statsLabel='等待加载统计', statsContract=null;
 const showStats=evolutionView({watch:(url,read)=>loadURL(url,true,'replay',null,read),status});
 
+const studio = studioView(loadURL);
 function setMode(next) {
     mode=next;
-    const stats=next==='stats';
-    $('battlefield').hidden=stats;
+    const isReplay=next==='replay', stats=next==='stats', isStudio=next==='studio';
+    $('battlefield').hidden=!isReplay;
     $('evolution').hidden=!stats;
+    $('studio').hidden=!isStudio;
     $('stats-loaders').hidden=!stats;
-    $('replay-loaders').hidden=stats;
-    document.querySelector('.seed').hidden=stats;
-    $('stats-mode').setAttribute('aria-pressed',String(stats));
-    $('replay-mode').setAttribute('aria-pressed',String(!stats));
-    if (stats) setPlaying(false);
+    $('replay-loaders').hidden=!isReplay;
+    document.querySelector('.sourcebar').hidden=isStudio;
+    document.querySelector('.seed').hidden=!isReplay;
+    for (const name of ['replay', 'stats', 'studio'])
+        $(name+'-mode').setAttribute('aria-pressed',String(name===mode));
+    studio.setVisible(isStudio);
+    if (!isReplay) setPlaying(false);
     else if (replay) refresh();
     status(stats ? statsLabel : replayLabel);
 }
@@ -184,6 +189,8 @@ function navigate(next) {
 }
 $('replay-mode').onclick=()=>navigate('replay');
 $('stats-mode').onclick=()=>navigate('stats');
+
+$('studio-mode').onclick=()=>navigate('studio');
 
 async function load(read, kind='replay', autoplay=false) {
     const version=++loadVersion;
@@ -243,7 +250,8 @@ function loadExample() {
     return load(async signal=>{
         try {
             await schema();
-            const read=optionalArtifacts(new URL('../',location.href),indexedExamples);
+            const root=studio.online ? new URL('.',new URL(examples[0],location.href)) : new URL('../',location.href);
+            const read=optionalArtifacts(root,indexedExamples);
             const response=await read(new URL(examples[0],location.href),signal);
             return {text:await response.text(),label:'引擎示例回放'};
         }
@@ -492,6 +500,10 @@ resizeObserver.observe($('timeline-events'));
 window.addEventListener('resize',resize);
 const params=new URLSearchParams(location.search);
 async function initialLoad() {
+    if (params.get('mode')==='studio') {
+        setMode('studio');
+        return;
+    }
     const requested=params.get('replay'), stats=params.get('stats');
     if (requested || !stats) {
         const pending=requested ? loadURL(requested) : loadExample();

@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="./styles.css">
 <link rel="stylesheet" href="./panels.css">
 <link rel="stylesheet" href="./evolution.css">
+<link rel="stylesheet" href="./studio.css">
 </head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
@@ -25,10 +26,10 @@
   <symbol id="i-target" viewBox="0 0 16 16"><path d="M8 1v3 M8 12v3 M1 8h3 M12 8h3 M8 3a5 5 0 1 0 .01 0 M8 7v2"/></symbol>
   <symbol id="i-chart" viewBox="0 0 16 16"><path d="M2 2v11h12 M4.5 9.5l3-3 2 1.5 3.5-4"/></symbol>
   <symbol id="i-trophy" viewBox="0 0 16 16"><path d="M5 2h6v4a3 3 0 0 1-6 0z M5 4H2v1a3 3 0 0 0 4 3 M11 4h3v1a3 3 0 0 1-4 3 M8 9v3 M5 14h6"/></symbol>
-</defs></svg>
+<symbol id="i-studio" viewBox="0 0 16 16"><path d="M2 3h12v10H2z M4 6l2 2-2 2 M8 10h3"/></symbol><symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 6a5.3 5.3 0 1 0 .3 3 M13 2.5V6H9.5"/></symbol></defs></svg>
 <header class="topbar">
   <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>策略竞技场</h1></div>
-  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战场回放</button><button id="stats-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-chart"></use></svg>演化分析</button></nav>
+  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战场回放</button><button id="stats-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-chart"></use></svg>演化分析</button><button id="studio-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-studio"/></svg>运行控制台</button></nav>
   <div class="loaders" id="stats-loaders" hidden><button id="sample-stats"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例统计</button><button id="open-stats" class="primary"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开统计</button><input id="stats-file" type="file" accept=".json,application/json" hidden></div>
   <div class="loaders" id="replay-loaders"><button id="demo" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例</button><button id="open" class="primary" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
 </header>
@@ -86,6 +87,74 @@
     <section class="panel evo-section"><header><h2>排行与变异审计</h2><label>代数 <select id="generation"></select></label><button id="watch"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-play"></use></svg>观看本代回放</button></header>
       <div class="evo-table"><table><thead><tr><th>名次</th><th>策略 / 谱系</th><th>来源</th><th>胜率</th><th>平均分</th><th>变异结果 / 尝试次数</th><th>拦截原因</th></tr></thead><tbody id="audit-rows"></tbody></table></div></section>
     <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2><label>对比基准 <select id="compare-target"></select></label><button id="export-strategy" disabled>导出策略 JSON</button><button id="export-report">导出分析报告</button></header><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
+  </div>
+</section>
+<section id="studio" aria-label="运行控制台" hidden>
+  <div id="studio-offline" class="studio-offline panel" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-studio"/></svg>
+    <h2>启动本地运行控制台</h2>
+    <p>在仓库根目录运行以下命令，即可从浏览器启动对局和演化。</p>
+    <div class="studio-command"><code id="studio-command">.\.venv\Scripts\python.exe -m evolver.studio --port 8765</code><button type="button" id="copy-studio-command">复制命令</button></div>
+    <p>启动后打开 <a href="http://127.0.0.1:8765/viewer/">http://127.0.0.1:8765/viewer/</a></p>
+    <span id="studio-copy-status" role="status"></span>
+  </div>
+  <div id="studio-online" hidden>
+    <div class="panel studio-environment">
+      <h2>运行环境</h2><dl><div><dt>引擎状态</dt><dd id="studio-engine">正在检测</dd></div><div><dt>LLM 策略师</dt><dd id="studio-llm">正在检测</dd></div></dl>
+      <button id="studio-refresh" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+    </div>
+    <p id="studio-notice" role="alert" hidden></p>
+    <div class="studio-launchers">
+      <form id="studio-match-form" class="panel studio-card">
+        <header><h2><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg>单局快速对战</h2></header>
+        <fieldset class="studio-strategies"><legend>参战策略 <span>选择 2 至 6 个</span></legend><div class="studio-choices"></div><div class="studio-lineup" aria-label="阵营顺序"></div></fieldset>
+        <div class="studio-fields">
+          <label class="studio-field">对局种子 <span class="studio-seed"><input name="seed" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" value="2026" required><button type="button" id="random-match-seed">随机种子</button></span></label>
+          <label class="studio-field">地图预设<select name="map_preset"><option value="32x32">32 × 32 标准</option><option value="48x48">48 × 48 宽广</option><option value="64x32">64 × 32 矩形</option><option value="custom">自定义尺寸</option></select></label>
+          <label class="studio-field" hidden>地图宽度<input type="number" min="16" max="128" name="map_width" value="32" required disabled></label>
+          <label class="studio-field" hidden>地图高度<input type="number" min="16" max="128" name="map_height" value="32" required disabled></label>
+          <label class="studio-field">最大步数<input type="number" name="max_ticks" value="200" min="10" max="5000" required></label>
+        </div>
+        <footer><label class="studio-auto"><input type="checkbox" name="auto_watch" checked>完成后自动进入战场观战</label>
+          <button type="submit" id="run-match" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>启动单局对局</button></footer>
+      </form>
+      <form id="studio-evo-form" class="panel studio-card">
+        <header><h2><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>多代演化发射台</h2></header>
+        <fieldset class="studio-mutators"><legend>演化模式</legend><div class="studio-segments">
+          <label><input name="mutator" type="radio" value="random" checked>离线随机</label>
+          <label><input name="mutator" type="radio" value="llm" aria-describedby="studio-llm-hint">LLM 策略师</label>
+          <label><input name="mutator" type="radio" value="hybrid" aria-describedby="studio-llm-hint">混合</label>
+        </div><p id="studio-llm-hint" hidden>LLM 策略师与混合模式需先配置本地 .env，再重启服务。</p></fieldset>
+        <fieldset class="studio-strategies"><legend>初始策略 <span>选择 2 至 12 个</span></legend><div class="studio-choices"></div></fieldset>
+        <div class="studio-fields evo-fields">
+          <label class="studio-field">代数<input name="generations" type="number" value="5" min="1" max="100" required></label>
+          <label class="studio-field">每代种子数<input name="seeds_per_generation" type="number" value="3" min="1" max="50" required></label>
+          <label class="studio-field">精英数<input name="elite_count" type="number" value="1" min="1" max="12" required></label>
+          <label class="studio-field">演化种子<input name="evolution_seed" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" value="2026" required></label>
+          <label class="studio-field">单局最大步数<input name="max_ticks" type="number" value="150" min="10" max="5000" required></label>
+          <label class="studio-field">运行名（可选）<input name="run_id" maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,63}" title="以字母或数字开头，可含字母、数字、下划线、点和连字符"></label>
+        </div>
+        <footer><button type="submit" id="run-evolution" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>启动多代演化</button></footer>
+      </form>
+    </div>
+    <div class="studio-results">
+      <section id="studio-job-monitor" class="panel studio-card" aria-labelledby="studio-job-title">
+        <header><h2 id="studio-job-title">当前任务</h2><span id="studio-job-status" role="status">暂无任务</span></header>
+        <div id="studio-job-details" hidden>
+          <div class="studio-job-summary"><strong id="studio-job-name"></strong><span id="studio-elapsed"></span><span id="studio-progress-label"></span></div>
+          <progress id="studio-progress" aria-label="任务进度"></progress>
+          <pre id="studio-logs" tabindex="0" aria-label="任务日志"></pre>
+          <ol id="studio-ranking" aria-label="终局排名" hidden></ol>
+          <div class="studio-actions"><button id="cancel-job" type="button" hidden>中止任务</button>
+            <button id="studio-watch" type="button" hidden>观战回放</button>
+            <button id="studio-analyze" type="button" hidden>查看演化分析</button></div>
+        </div>
+        <p id="studio-job-empty">启动对局或演化后，在此查看进度和日志。</p>
+      </section>
+      <section id="studio-history" class="panel studio-card" aria-labelledby="studio-history-title">
+        <header><h2 id="studio-history-title">任务记录与历史产物</h2></header><ul id="studio-history-list"></ul>
+      </section>
+    </div>
   </div>
 </section>
 <div id="drop-hint" hidden>松开以加载回放或演化统计</div>

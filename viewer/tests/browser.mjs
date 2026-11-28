@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFile,writeFile,mkdir,mkdtemp,readdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,mkdtemp,readdir,copyFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -24,7 +24,9 @@ const browser=process.env.VIEWER_BROWSER || [
 assert(browser,'Set VIEWER_BROWSER to a Chromium executable');
 await mkdir(evidence,{recursive:true});
 const run=await mkdtemp(path.join(evidence,'analysis-'));
-const fixture=spawnSync(path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python'),['-B','-c',[
+const python=path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python');
+const screenshotNames=[];
+const fixture=spawnSync(python,['-B','-c',[
     'import sys, threading',
     'from evolver.mock_server import server',
     'from evolver.cli import main',
@@ -40,9 +42,11 @@ const fixture=spawnSync(path.join(root,process.platform==='win32'?'.venv/Scripts
 assert.equal(fixture.status,0,fixture.stderr);
 const stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
 const sampleStats='contracts/examples/sample_generation_stats.json';
+const staticApiRequests=[];
 let missing=false, missingStrategy=null;
 const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
+    if (pathname.startsWith('/api/')) staticApiRequests.push(pathname);
     // Mirror the directory listings of the documented python -m http.server workflow.
     const directory = pathname.startsWith('/fixture/') ? path.join(run,pathname.slice(9)) : path.join(root,pathname.slice(1));
     if (pathname.endsWith('/') && pathname!=='/viewer/' &&
@@ -71,9 +75,11 @@ await once(server,'listening');
 const url='http://127.0.0.1:'+server.address().port+'/viewer/';
 // The test owns this isolated browser profile under the ignored build directory.
 const proc=spawn(browser,['--headless','--disable-background-networking','--no-first-run','--no-default-browser-check',
-    '--remote-debugging-pipe','--user-data-dir='+path.join(evidence,'test-profile'),'about:blank'],
+    '--remote-debugging-pipe','--user-data-dir='+path.join(run,'test-profile'),'about:blank'],
     {stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
 const errors=[], pending=new Map();
+const studioResponses=[];
+let studioProcess, studioOrigin;
 let session, serial=0, buffer=Buffer.alloc(0);
 proc.stdio[4].on('data',chunk=>{
     buffer=Buffer.concat([buffer,chunk]);
@@ -82,6 +88,10 @@ proc.stdio[4].on('data',chunk=>{
         const m=JSON.parse(buffer.subarray(0,end).toString());
         buffer=buffer.subarray(end+1);
         if (m.id && pending.has(m.id)) {pending.get(m.id)(m);pending.delete(m.id);}
+        if (m.method==='Network.responseReceived' && studioOrigin) {
+            const {url,status}=m.params.response;
+            if (url.startsWith(studioOrigin+'/')) studioResponses.push({path:new URL(url).pathname,status});
+        }
         if (m.method==='Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.text);
         if (m.method==='Runtime.consoleAPICalled' && m.params.type==='error') errors.push(JSON.stringify(m.params.args));
         if (m.method==='Log.entryAdded' && m.params.entry.level==='error') errors.push({url:m.params.entry.url,message:m.params.entry.text});
@@ -100,9 +110,12 @@ async function evaluate(expression) {
     if (exceptionDetails) throw Error(exceptionDetails.exception?.description||exceptionDetails.text);
     return result.value;
 }
-async function until(expression) {
-    for(let i=0;i<150;i++) {if(await evaluate(expression))return;await sleep(30);}
-    throw Error('UI timeout: '+expression+' / '+await evaluate("document.querySelector('#status')?.textContent"));
+async function until(expression,timeoutMs=5000) {
+    const deadline=Date.now()+timeoutMs;
+    while (Date.now()<deadline) {if(await evaluate(expression))return;await sleep(30);}
+    const status=await evaluate("document.querySelector('#status')?.textContent");
+    const monitor=await evaluate("document.querySelector('#studio-job-monitor')?.innerText");
+    throw Error('UI timeout: '+expression+' / '+status+' / '+(monitor??''));
 }
 const el=id=>'document.getElementById('+JSON.stringify(id)+')';
 const click=id=>evaluate(el(id)+'.click()');
@@ -115,10 +128,11 @@ async function key(key,code=key) {
 async function snap(name) {
     await metrics(1280,800,2);
     await evaluate('Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})))');
-    const height=name==='evolution.png' ? await evaluate('document.documentElement.scrollHeight') : 800;
+    const height=['evolution.png','studio.png'].includes(name) ? await evaluate('document.documentElement.scrollHeight') : 800;
     const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
         clip:{x:0,y:0,width:1280,height,scale:1}});
-    await writeFile(path.join(evidence,name),Buffer.from(data,'base64'));
+    await writeFile(path.join(run,name),Buffer.from(data,'base64'));
+    screenshotNames.push(name);
     await metrics(1280,800,1);
 }
 async function metrics(width,height,deviceScaleFactor) {
@@ -220,12 +234,199 @@ async function changeLayer(layer) {
     const canvas=el('map');
     return evaluate('(()=>{const before='+canvas+'.toDataURL();const b=document.querySelector(\'[data-layer="'+layer+'"]\');b.click();const after='+canvas+'.toDataURL();b.click();return before!==after})()');
 }
+const selector=value=>'document.querySelector('+JSON.stringify(value)+')';
+
+async function checkStudioLayout(label) {
+    for (const [width,height] of [[1280,800],[390,844]]) {
+        await metrics(width,height,2);
+        assert.equal(await evaluate('devicePixelRatio'),2);
+        assert(await evaluate('document.documentElement.scrollWidth<='+width),label+' horizontal overflow at '+width);
+        await checkTypeScale(label+' '+width+' DPR2');
+    }
+    await metrics(1280,800,1);
+}
+
+async function checkStaticStudio() {
+    await send('Page.navigate',{url});
+    await until(el('status')+'?.textContent.includes("帧")');
+    assert.equal(await evaluate(el('studio-mode')+'.getAttribute("aria-pressed")'),'false');
+    assert(!await evaluate('document.querySelector(' + JSON.stringify('meta[name="arena-studio"]') + ')'));
+    await click('studio-mode');
+    await until(el('studio-offline')+'?.getClientRects().length');
+    const command=String.raw`.\.venv\Scripts\python.exe -m evolver.studio --port 8765`;
+    assert((await content('studio-offline')).includes(command));
+    assert((await content('studio-offline')).includes('http://127.0.0.1:8765/viewer/'));
+    // Capture the write at the Clipboard API boundary without changing the user's OS clipboard.
+    await evaluate('Object.defineProperty(navigator.clipboard,"writeText",{value:async text=>{window.copiedCommand=text;}})');
+    await click('copy-studio-command');
+    assert.equal(await evaluate('window.copiedCommand'),command);
+    await checkStudioLayout('Offline Studio');
+    assert.deepEqual(staticApiRequests,[]);
+    assert.deepEqual(errors,[]);
+}
+
+async function startLiveStudio(runsDir) {
+    // The test uses an empty env file and offline mutation, even on a configured developer machine.
+    const envFile=path.join(run,'empty.env');
+    await writeFile(envFile,'');
+    const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^LLM_/i.test(name)));
+    studioProcess=spawn(python,['-B','-u','-m','evolver.studio','--port','0','--runs-dir',runsDir,'--env-file',envFile],{
+        cwd:root,env:{...env,PYTHONIOENCODING:'utf-8',PYTHONDONTWRITEBYTECODE:'1'},
+        stdio:['ignore','pipe','pipe'],windowsHide:true,detached:process.platform!=='win32'
+    });
+    let stdout='', stderr='';
+    return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('Studio startup timed out: '+stderr)),20000);
+        studioProcess.stderr.setEncoding('utf8').on('data',part=>{stderr=(stderr+part).slice(-1500);});
+        studioProcess.stdout.setEncoding('utf8').on('data',part=>{
+            stdout=(stdout+part).slice(-1500);
+            const match=stdout.match(/http:\/\/127\.0\.0\.1:\d+\/viewer\//);
+            if (match) {clearTimeout(timer);resolve(match[0]);}
+        });
+        studioProcess.once('error',error=>{clearTimeout(timer);reject(error);});
+        studioProcess.once('exit',code=>{clearTimeout(timer);reject(Error('Studio exited '+code+': '+stderr));});
+    });
+}
+
+async function waitForExit(child,ms) {
+    if (child.exitCode!==null || child.signalCode!==null || !child.pid) return;
+    await once(child,'exit',{signal:AbortSignal.timeout(ms)});
+}
+
+async function stopOwnedProcess(child) {
+    if (child.exitCode!==null || child.signalCode!==null || !child.pid) return;
+    if (process.platform==='win32') {
+        // A Windows virtualenv launcher has a separate Python process under it.
+        const killed=spawnSync('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true,encoding:'utf8'});
+        if (killed.error) throw killed.error;
+    } else if (child===studioProcess) {
+        process.kill(-child.pid,'SIGTERM');
+    } else {
+        child.kill('SIGTERM');
+    }
+    try {await waitForExit(child,3000);} catch (error) {
+        if (error.name!=='AbortError') throw error;
+        if (process.platform!=='win32' && child===studioProcess) process.kill(-child.pid,'SIGKILL');
+        else child.kill('SIGKILL');
+        await waitForExit(child,3000);
+    }
+}
+
+async function publishScreenshots() {
+    // Publish only after all assertions pass. Keep the previous evidence with this test run.
+    const previous=path.join(run,'previous-screenshots');
+    await mkdir(previous);
+    for (const name of screenshotNames) {
+        const destination=path.join(evidence,name);
+        if (existsSync(destination)) await copyFile(destination,path.join(previous,name));
+        await copyFile(path.join(run,name),destination);
+    }
+}
+
+async function checkLiveStudio() {
+    const runsDir=path.join(run,'studio-runs');
+    const studioURL=await startLiveStudio(runsDir);
+    studioOrigin=new URL(studioURL).origin;
+    await send('Page.navigate',{url:studioURL+'?mode=studio'});
+    await until(el('studio-mode')+'?.getAttribute("aria-pressed")==="true"');
+    await until(el('studio-engine')+'?.innerText.includes("就绪")');
+    const field=(form,name)=>selector('#studio-'+form+'-form [name="'+name+'"]');
+    const setField=(form,name,value)=>evaluate('(()=>{const input='+field(form,name)+';input.value='+
+        JSON.stringify(String(value))+';input.dispatchEvent(new Event("input",{bubbles:true}));'+
+        'input.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    for (const form of ['match','evo']) {
+        const selected=await evaluate('[...document.querySelectorAll('+JSON.stringify('#studio-'+form+'-form [name=strategies]:checked')+
+            ')].map(input=>input.value.split("/").pop()).sort()');
+        assert.deepEqual(selected,['miner_coop.json','nomad_scout.json','raider_aggro.json']);
+    }
+    assert(await evaluate(field('match','auto_watch')+'.checked'));
+    assert.equal(await evaluate(field('match','max_ticks')+'.value'),'200');
+    for (const [name,value] of [['generations','5'],['seeds_per_generation','3'],['elite_count','1'],['max_ticks','150']]) {
+        assert.equal(await evaluate(field('evo',name)+'.value'),value);
+    }
+    assert.equal(await evaluate(field('match','map_preset')+'.value'),'32x32');
+    await checkStudioLayout('Online Studio');
+    const seed='18446744073709551615';
+    await setField('match','seed',seed);
+    await setField('match','max_ticks',40);
+    await click('run-match');
+    await until(el('replay-mode')+'.getAttribute("aria-pressed")==="true" && '+el('seed')+'.textContent==='+
+        JSON.stringify(seed)+' && Number('+el('tick')+'.textContent)>0',60000);
+    assert.equal(await content('dimensions'),'32 × 32');
+    assert.equal(await evaluate('document.querySelectorAll("#standings tbody tr").length'),3);
+    const matchReplay=studioResponses.find(r=>r.path.startsWith('/studio-runs/studio_matches/') && r.path.endsWith('/replay.jsonl') && r.status===200);
+    assert(matchReplay,'browser loaded the newly generated match replay');
+    const matchDirectory=path.dirname(matchReplay.path.slice('/studio-runs/'.length));
+    const matchConfig=JSON.parse(await readFile(path.join(runsDir,matchDirectory,'match_config.json'),'utf8'));
+    assert.equal(matchConfig.rules_params.max_ticks,40);
+
+    await click('studio-mode');
+    const runId='browser_random';
+    await setField('evo','run_id',runId);
+    await setField('evo','generations',2);
+    await setField('evo','seeds_per_generation',1);
+    await setField('evo','evolution_seed',2026);
+    await setField('evo','max_ticks',25);
+    await click('run-evolution');
+    await until(selector('#studio-job-monitor[data-kind=evolution][data-status=succeeded]')+'!==null',90000);
+    await until(el('studio-analyze')+'?.getClientRects().length && !'+el('studio-analyze')+'.disabled');
+    await until(selector('#studio-history button')+'!==null');
+    await checkStudioLayout('Completed Studio');
+    await evaluate('window.scrollTo(0,0)');
+    await snap('studio.png');
+    await click('studio-analyze');
+    await until(el('stats-mode')+'.getAttribute("aria-pressed")==="true" && '+el('overview')+'.textContent.includes("browser_random")');
+    const statsPath='/studio-runs/'+runId+'/generation_stats.json';
+    assert(studioResponses.some(r=>r.path===statsPath && r.status===200));
+    const output=path.join(runsDir,runId);
+    const result=JSON.parse(await readFile(path.join(output,'generation_stats.json'),'utf8'));
+    assert.equal(result.mutator_mode,'random');
+    assert.equal(result.summary.completed_generations,2);
+    assert.equal(result.config.seeds_per_generation,1);
+    assert.equal(result.config.rules_params.max_ticks,25);
+    assert.equal(result.evolution_seed,2026);
+    assert.equal(await evaluate(el('metric')+'.options.length'),6);
+    assert.equal(await evaluate('document.querySelectorAll("#curve [role=button]").length'),6);
+    assert.equal(await evaluate('document.querySelectorAll("#evo-matrix [data-matrix-gen]").length'),6);
+
+    // Compare two real strategies and match the rendered rule-level details against their files.
+    const [parents,children]=await Promise.all(result.generations.map(gen=>Promise.all(gen.standings.map(async row=>({
+        slot:row.lineage_slot,strategy:JSON.parse(await readFile(path.join(output,row.strategy_path),'utf8'))
+    })))));
+    const pairs=children.flatMap(child=>parents.map(parent=>({parent,child,diff:ruleDiff(parent.strategy,child.strategy)})));
+    const pair=pairs.sort((a,b)=>b.diff.modified.length-a.diff.modified.length)
+        .find(({diff})=>diff.modified.length+diff.added.length+diff.removed.length>0);
+    assert(pair,'real run contains distinct rules to compare');
+    await evaluate(selector('[data-matrix-gen="1"][data-matrix-slot="'+pair.child.slot+'"]')+'.click()');
+    await evaluate(el('compare-target')+'.value="0:'+pair.parent.slot+'";'+el('compare-target')+'.dispatchEvent(new Event("change"))');
+    await until(el('diff-summary')+'.textContent.includes("修改 /")');
+    const articles=await evaluate('[...document.querySelectorAll("#rule-details article")].map(article=>article.innerText)');
+    const changes=[...pair.diff.modified,...pair.diff.added,...pair.diff.removed];
+    assert.equal(articles.length,changes.length);
+    for (const rule of changes) assert(articles.some(article=>article.includes(rule.id)),rule.id);
+    for (const rule of pair.diff.modified) {
+        for (const change of rule.changes) assert(articles.some(article=>article.includes(change.field)),change.field);
+    }
+    await click('studio-mode');
+    const analysisAction='[...document.querySelectorAll("#studio-history button")].find(button=>button.textContent.includes("分析"))';
+    await until(analysisAction+'!==undefined');
+    await evaluate(analysisAction+'.click()');
+    await until(el('stats-mode')+'.getAttribute("aria-pressed")==="true" && '+el('overview')+'.textContent.includes("browser_random")');
+    for (const [route,status] of [['/api/capabilities',200],['/api/jobs',200],['/api/matches',202],['/api/evolutions',202]]) {
+        assert(studioResponses.some(r=>r.path===route && r.status===status),route);
+    }
+    assert.deepEqual(studioResponses.filter(r=>r.status>=400),[],'Studio HTTP errors');
+    assert.deepEqual(errors,[],'Studio console and runtime');
+    console.log('Real Studio: 3 baseline strategies, 32x32 match autoplay, two random generations, history, six metrics, matrix, rule Diff and DPR2 screenshot passed; static API requests=0, Studio HTTP errors=0, console errors=0, uncaught=0');
+}
+
 try {
     const version=await send('Browser.getVersion');
     const {targetId}=await send('Target.createTarget',{url:'about:blank'});
     ({sessionId:session}=await send('Target.attachToTarget',{targetId,flatten:true}));
-    await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable'].map(m=>send(m)));
+    await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
     await metrics(1280,800,1);
+    await checkStaticStudio();
     await send('Page.navigate',{url:url+'?replay=../'+realPath});
     await until(el('status')+'?.textContent.includes("'+frames.length+' 帧")');
     assert.equal(await content('seed'),String(header.seed));
@@ -532,7 +733,16 @@ try {
     assert.equal((await fetch(new URL('../'+realPath,url))).status,404);
     assert.deepEqual(errors,[], 'including the missing engine fixture');
     console.log('Missing engine file verified (HTTP 404); browser fallback passed; all console errors=0, uncaught=0');
+    assert.deepEqual(staticApiRequests,[],'static mode dispatched an API request');
+    if (process.argv.includes('--long')) await checkLiveStudio();
+    await publishScreenshots();
 } finally {
-    try {await send('Browser.close',{},null);}catch{}
-    proc.kill();server.closeAllConnections();server.close();
+    try {
+        try {await send('Browser.close',{},null);await waitForExit(proc,3000);} catch {}
+        await stopOwnedProcess(proc);
+    } finally {
+        server.closeAllConnections();
+        server.close();
+        if (studioProcess) await stopOwnedProcess(studioProcess);
+    }
 }
