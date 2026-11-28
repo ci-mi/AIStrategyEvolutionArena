@@ -1,0 +1,300 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "sample_offline_run",
+  "created_at": "2026-11-28T03:00:00Z",
+  "engine_version": "0.1.0",
+  "mutator_mode": "random",
+  "evolution_seed": 2026,
+  "config": {
+    "generations": 2,
+    "population_size": 3,
+    "factions_per_match": 3,
+    "seeds_per_generation": 3,
+    "elite_count": 1,
+    "max_retries": 3,
+    "rules_params": {
+      "map_width": 32,
+      "map_height": 32,
+      "max_ticks": 400
+    },
+    "llm_model": null
+  },
+  "generations": [
+    {
+      "generation": 0,
+      "seeds": [1000, 1001, 1002],
+      "matches_played": 3,
+      "representative_replay": "replays/gen_000.jsonl",
+      "standings": [
+        {
+          "rank": 1,
+          "strategy_id": "raider_aggro_v1",
+          "strategy_name": "激进掠夺流",
+          "strategy_path": "gen_000/strategies/raider_aggro_v1.json",
+          "lineage_slot": 1,
+          "color_hint": "#D64933",
+          "parent_ids": [],
+          "rationale": "基线流派2：主动猎杀残血敌人并窃听敌方 RICH_ORE 广播实施抄矿突袭。",
+          "origin": "initial",
+          "matches": 3,
+          "wins": 2,
+          "ties": 0,
+          "win_rate": 0.6667,
+          "total_score": 2150,
+          "avg_score": 716.67,
+          "avg_rank": 1.33,
+          "total_kills": 14,
+          "total_deaths": 11,
+          "total_births": 9,
+          "total_harvested": 2400,
+          "total_attacks": 48,
+          "total_broadcasts": 10,
+          "avg_alive_units": 3.67,
+          "avg_lifespan_ticks": 41.25,
+          "rule_hit_counts": {
+            "attack_adjacent_weakest": 48,
+            "chase_weakest_enemy": 210
+          },
+          "death_heatmap_buckets": [0, 1, 1, 0, 1, 2, 2, 1, 0, 1, 1, 0, 0, 1, 0, 0]
+        },
+        {
+          "rank": 2,
+          "strategy_id": "miner_coop_v1",
+          "strategy_name": "协作采集流",
+          "strategy_path": "gen_000/strategies/miner_coop_v1.json",
+          "lineage_slot": 0,
+          "color_hint": "#2E86AB",
+          "parent_ids": [],
+          "rationale": "基线流派1：优先采集富矿并通过 RICH_ORE 信号呼叫友军抱团。",
+          "origin": "initial",
+          "matches": 3,
+          "wins": 1,
+          "ties": 0,
+          "win_rate": 0.3333,
+          "total_score": 1620,
+          "avg_score": 540.0,
+          "avg_rank": 2.0,
+          "total_kills": 4,
+          "total_deaths": 16,
+          "total_births": 12,
+          "total_harvested": 3100,
+          "total_attacks": 12,
+          "total_broadcasts": 42,
+          "avg_alive_units": 2.33,
+          "avg_lifespan_ticks": 46.5,
+          "rule_hit_counts": {
+            "harvest_current_tile": 310,
+            "move_to_richest_visible": 265
+          },
+          "death_heatmap_buckets": [1, 1, 2, 1, 1, 2, 3, 1, 0, 1, 1, 1, 0, 0, 1, 0]
+        },
+        {
+          "rank": 3,
+          "strategy_id": "nomad_scout_v1",
+          "strategy_name": "游走诱饵流",
+          "strategy_path": "gen_000/strategies/nomad_scout_v1.json",
+          "lineage_slot": 2,
+          "color_hint": "#2CA58D",
+          "parent_ids": [],
+          "rationale": "基线流派3：高机动游走采集并在健康时发假信号诱敌。",
+          "origin": "initial",
+          "matches": 3,
+          "wins": 0,
+          "ties": 0,
+          "win_rate": 0.0,
+          "total_score": 980,
+          "avg_score": 326.67,
+          "avg_rank": 2.67,
+          "total_kills": 5,
+          "total_deaths": 19,
+          "total_births": 8,
+          "total_harvested": 2250,
+          "total_attacks": 18,
+          "total_broadcasts": 31,
+          "avg_alive_units": 0.67,
+          "avg_lifespan_ticks": 35.4,
+          "rule_hit_counts": {
+            "harvest_on_spot": 220,
+            "seek_nearest_ore": 290
+          },
+          "death_heatmap_buckets": [1, 2, 2, 1, 2, 3, 2, 1, 1, 1, 1, 0, 0, 1, 1, 0]
+        }
+      ],
+      "mutations": []
+    },
+    {
+      "generation": 1,
+      "seeds": [2000, 2001, 2002],
+      "matches_played": 3,
+      "representative_replay": "replays/gen_001.jsonl",
+      "standings": [
+        {
+          "rank": 1,
+          "strategy_id": "raider_aggro_v1",
+          "strategy_name": "激进掠夺流",
+          "strategy_path": "gen_001/strategies/raider_aggro_v1.json",
+          "lineage_slot": 1,
+          "color_hint": "#D64933",
+          "parent_ids": [],
+          "rationale": "精英保留：上一代排名第 1。",
+          "origin": "elite",
+          "matches": 3,
+          "wins": 2,
+          "ties": 0,
+          "win_rate": 0.6667,
+          "total_score": 2190,
+          "avg_score": 730.0,
+          "avg_rank": 1.33,
+          "total_kills": 15,
+          "total_deaths": 10,
+          "total_births": 9,
+          "total_harvested": 2440,
+          "total_attacks": 50,
+          "total_broadcasts": 9,
+          "avg_alive_units": 4.0,
+          "avg_lifespan_ticks": 42.1,
+          "rule_hit_counts": {
+            "attack_adjacent_weakest": 50,
+            "chase_weakest_enemy": 205
+          },
+          "death_heatmap_buckets": [0, 1, 1, 0, 1, 2, 2, 1, 0, 1, 1, 0, 0, 0, 0, 0]
+        },
+        {
+          "rank": 2,
+          "strategy_id": "slot0_g01_mut",
+          "strategy_name": "协作采集流 G1",
+          "strategy_path": "gen_001/strategies/slot0_g01_mut.json",
+          "lineage_slot": 0,
+          "color_hint": "#2E86AB",
+          "parent_ids": ["miner_coop_v1"],
+          "rationale": "随机变异：调低繁殖能量阈值以加快扩张节奏。",
+          "origin": "mutated",
+          "matches": 3,
+          "wins": 1,
+          "ties": 0,
+          "win_rate": 0.3333,
+          "total_score": 1810,
+          "avg_score": 603.33,
+          "avg_rank": 1.67,
+          "total_kills": 5,
+          "total_deaths": 14,
+          "total_births": 15,
+          "total_harvested": 3250,
+          "total_attacks": 15,
+          "total_broadcasts": 38,
+          "avg_alive_units": 3.0,
+          "avg_lifespan_ticks": 48.0,
+          "rule_hit_counts": {
+            "harvest_current_tile": 325,
+            "reproduce_healthy": 15
+          },
+          "death_heatmap_buckets": [1, 1, 1, 1, 1, 2, 2, 1, 0, 1, 1, 1, 0, 0, 1, 0]
+        },
+        {
+          "rank": 3,
+          "strategy_id": "slot2_g01_fb",
+          "strategy_name": "游走诱饵流 G1（回退）",
+          "strategy_path": "gen_001/strategies/slot2_g01_fb.json",
+          "lineage_slot": 2,
+          "color_hint": "#2CA58D",
+          "parent_ids": ["nomad_scout_v1"],
+          "rationale": "回退：候选策略连续未通过契约校验，沿用父代安全策略 nomad_scout_v1。",
+          "origin": "fallback_parent",
+          "matches": 3,
+          "wins": 0,
+          "ties": 0,
+          "win_rate": 0.0,
+          "total_score": 1020,
+          "avg_score": 340.0,
+          "avg_rank": 3.0,
+          "total_kills": 4,
+          "total_deaths": 18,
+          "total_births": 8,
+          "total_harvested": 2300,
+          "total_attacks": 16,
+          "total_broadcasts": 30,
+          "avg_alive_units": 0.67,
+          "avg_lifespan_ticks": 36.0,
+          "rule_hit_counts": {
+            "harvest_on_spot": 230,
+            "seek_nearest_ore": 280
+          },
+          "death_heatmap_buckets": [1, 2, 2, 1, 2, 2, 2, 1, 1, 1, 1, 0, 0, 1, 1, 0]
+        }
+      ],
+      "mutations": [
+        {
+          "lineage_slot": 1,
+          "parent_ids": ["raider_aggro_v1"],
+          "resulting_strategy_id": "raider_aggro_v1",
+          "outcome": "elite_kept",
+          "attempts": 0,
+          "rejection_reasons": [],
+          "diff_summary": {
+            "added_rules": [],
+            "removed_rules": [],
+            "modified_rules": [],
+            "summary_text": "精英保留，规则未变更"
+          }
+        },
+        {
+          "lineage_slot": 0,
+          "parent_ids": ["miner_coop_v1"],
+          "resulting_strategy_id": "slot0_g01_mut",
+          "outcome": "accepted",
+          "attempts": 1,
+          "rejection_reasons": [],
+          "diff_summary": {
+            "added_rules": [],
+            "removed_rules": [],
+            "modified_rules": ["reproduce_healthy"],
+            "summary_text": "修改规则 reproduce_healthy 的 SELF_ENERGY 阈值"
+          }
+        },
+        {
+          "lineage_slot": 2,
+          "parent_ids": ["nomad_scout_v1"],
+          "resulting_strategy_id": "slot2_g01_fb",
+          "outcome": "fallback_parent",
+          "attempts": 3,
+          "rejection_reasons": [
+            "schema @ rules.0.priority: 999 is greater than the maximum of 100",
+            "schema @ rules.0.action: 'WARP' is not valid under any of the given schemas",
+            "semantic: duplicate rule id 'roam_map'"
+          ],
+          "diff_summary": {
+            "added_rules": [],
+            "removed_rules": [],
+            "modified_rules": [],
+            "summary_text": "连续 3 次校验失败，安全回退至父代 nomad_scout_v1"
+          }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "completed_generations": 2,
+    "total_matches": 6,
+    "total_mutations_attempted": 4,
+    "total_validation_rejections": 3,
+    "total_fallbacks": 1,
+    "best_overall": {
+      "generation": 1,
+      "strategy_id": "raider_aggro_v1",
+      "strategy_name": "激进掠夺流",
+      "strategy_path": "gen_001/strategies/raider_aggro_v1.json",
+      "lineage_slot": 1,
+      "avg_score": 730.0,
+      "win_rate": 0.6667
+    },
+    "final_champion": {
+      "generation": 1,
+      "strategy_id": "raider_aggro_v1",
+      "strategy_name": "激进掠夺流",
+      "strategy_path": "gen_001/strategies/raider_aggro_v1.json",
+      "lineage_slot": 1,
+      "avg_score": 730.0,
+      "win_rate": 0.6667
+    }
+  }
+}

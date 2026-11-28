@@ -1,0 +1,191 @@
+"""Offline strategy proposal protocol and deterministic reference implementations."""
+import json
+from abc import ABC, abstractmethod
+from copy import deepcopy
+from dataclasses import dataclass, field
+from random import Random
+
+from .common import schema
+
+
+@dataclass
+class MutationContext:
+    report: dict
+    lineage_slot: int
+    parent: dict | None
+    elite_pool: list[dict]
+    next_generation: int
+    rng: Random
+    attempt: int
+    previous_errors: list[str]
+    unavailable_ids: frozenset[str] = frozenset()
+
+
+@dataclass
+class Proposal:
+    candidate: dict | str
+    rationale: str
+    metadata: dict = field(default_factory=dict)
+
+
+class BaseStrategist(ABC):
+    @abstractmethod
+    def propose(self, context: MutationContext) -> Proposal:
+        """Return a new candidate. The first parent ID identifies the primary parent."""
+
+
+def _enum(name):
+    return schema("strategy")["$defs"][name]["enum"]
+
+
+def _threshold(metric):
+    if metric.endswith("_DIST"):
+        return 1, 20
+    if "ENERGY" in metric:
+        return 0, 150
+    if metric in ("CELL_RESOURCE", "MAX_VISIBLE_RESOURCE"):
+        return 0, 100
+    return (0, 400) if metric == "TICK" else (0, 10)
+
+
+def _adjust(rng, old, low, high, step):
+    center = min(high, max(low, old))
+    return rng.choice([v for v in range(max(low, center-step), min(high, center+step)+1) if v != old])
+
+
+def _condition(rng):
+    metric = rng.choice(_enum("metric"))
+    return {"metric": metric, "op": rng.choice(_enum("operator")),
+            "value": rng.randint(*_threshold(metric))}
+
+
+def _action(rng, old=None):
+    branches = schema("strategy")["$defs"]["action"]["oneOf"]
+    choices = [b["properties"] for b in branches
+               if old is None or b["properties"]["type"]["const"] != old["type"]]
+    properties = rng.choice(choices)
+    action = {"type": properties["type"]["const"]}
+    for key, spec in properties.items():
+        if "$ref" in spec:
+            action[key] = rng.choice(_enum(spec["$ref"].split("/")[-1]))
+    return action
+
+
+def _unused_id(taken):
+    return next(f"rule_{n}" for n in range(len(taken) + 1) if f"rule_{n}" not in taken)
+
+
+def available_id(stem, unavailable):
+    sid = stem
+    suffix = 0
+    while sid in unavailable:
+        suffix += 1
+        sid = f"{stem}_{suffix}"
+    return sid
+
+
+class RandomMutator(BaseStrategist):
+    def propose(self, context):
+        parent, rng = context.parent, context.rng
+        child = deepcopy(parent)
+        rules = child["rules"]
+        parents = [parent["id"]]
+        touched, notes = set(), []
+        for _ in range(rng.randint(1, 2)):
+            available = [r for r in rules if r["id"] not in touched]
+            options = []
+            if available:
+                rule = rng.choice(available)
+                conditions = rule["conditions"]
+                options.extend(["调整权重或优先级", "切换动作"])
+                if conditions:
+                    options.extend(["调整条件", "删除条件"])
+                if len(conditions) < 8:
+                    options.append("添加条件")
+                if len(rules) > 1:
+                    options.append("删除规则")
+            if len(rules) < 32:
+                options.append("新增规则")
+                if context.elite_pool:
+                    options.append("引入精英规则")
+            op = rng.choice(options)
+            if op in ("新增规则", "引入精英规则"):
+                taken = touched | {r["id"] for r in rules}
+                if op == "新增规则":
+                    rule = {"id": _unused_id(taken), "priority": rng.randrange(101),
+                            "weight": rng.randint(1, 100), "conditions": [], "action": _action(rng)}
+                else:
+                    elite = rng.choice(context.elite_pool)
+                    rule = deepcopy(rng.choice(elite["rules"]))
+                    if rule["id"] in taken:
+                        rule["id"] = _unused_id(taken)
+                    if elite["id"] not in parents:
+                        parents.append(elite["id"])
+                rules.append(rule)
+            elif op == "删除规则":
+                rules.remove(rule)
+            elif op == "切换动作":
+                rule["action"] = _action(rng, rule["action"])
+            elif op == "调整权重或优先级":
+                key = rng.choice(["weight", "priority"])
+                rule[key] = _adjust(rng, rule[key], int(key == "weight"), 100, 10)
+            elif op == "添加条件":
+                conditions.append(_condition(rng))
+            elif op == "删除条件":
+                conditions.pop(rng.randrange(len(conditions)))
+            else:
+                cond = rng.choice(conditions)
+                if rng.randrange(2):
+                    cond["op"] = rng.choice([v for v in _enum("operator") if v != cond["op"]])
+                else:
+                    low, high = _threshold(cond["metric"])
+                    cond["value"] = _adjust(rng, cond["value"], low, high, 5)
+            touched.add(rule["id"])
+            notes.append(f"{op}（{rule['id']}）")
+        rationale = "，".join(notes)
+        stem = f"s{context.lineage_slot}_g{context.next_generation:02d}"
+        child.update(id=available_id(stem, context.unavailable_ids | set(parents)),
+                     generation=context.next_generation, parent_ids=parents, rationale=rationale)
+        return Proposal(child, rationale)
+
+
+class FaultInjectingStrategist(BaseStrategist):
+    MODES = ("broken_json", "priority", "duplicate_id", "empty_rules", "reserved",
+             "unknown_action", "extra_field", "invalid_move", "exception")
+
+    def __init__(self, wrapped, mode, failures=None):
+        if mode not in self.MODES or failures is not None and failures < 0:
+            raise ValueError("unknown fault mode or negative failure count")
+        self.wrapped, self.mode, self.failures = wrapped, mode, failures
+
+    def propose(self, context):
+        proposal = self.wrapped.propose(context)
+        if self.failures is not None and context.attempt > self.failures:
+            return proposal
+        if self.mode == "exception":
+            raise RuntimeError("injected strategist exception")
+        if self.mode == "broken_json":
+            return Proposal('{"rules":', "注入损坏 JSON")
+        s = deepcopy(proposal.candidate)
+        if isinstance(s, str):
+            s = json.loads(s)
+        rule = s["rules"][0]
+        if self.mode == "duplicate_id":
+            if len(s["rules"]) == 1:
+                s["rules"].append(deepcopy(rule))
+            else:
+                s["rules"][1]["id"] = rule["id"]
+        elif self.mode == "priority":
+            rule["priority"] = 999
+        elif self.mode == "reserved":
+            rule["id"] = "__newborn__"
+        elif self.mode == "empty_rules":
+            s["rules"] = []
+        elif self.mode == "unknown_action":
+            rule["action"] = {"type": "WARP"}
+        elif self.mode == "extra_field":
+            s["unexpected"] = True
+        elif self.mode == "invalid_move":
+            rule["action"] = {"type": "MOVE", "move_target": "RANDOM_WALK", "signal_type": "HELP"}
+        return Proposal(s, f"故障注入 {self.mode}")
+

@@ -1,0 +1,123 @@
+{
+  "schema_version": "1.0.0",
+  "id": "raider_aggro_v1",
+  "name": "激进掠夺流",
+  "generation": 0,
+  "parent_ids": [],
+  "rationale": "基线流派2：主动猎杀残血敌人并窃听敌方 RICH_ORE 广播实施抄矿突袭，能量偏低时就地补给。",
+  "tags": ["baseline", "aggressive", "eavesdropper"],
+  "rules": [
+    {
+      "id": "attack_adjacent_weakest",
+      "priority": 95,
+      "weight": 10,
+      "conditions": [
+        { "metric": "ADJACENT_ENEMY_COUNT", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "ATTACK", "attack_target": "LOWEST_ENERGY_ENEMY" }
+    },
+    {
+      "id": "emergency_harvest",
+      "priority": 85,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 45 },
+        { "metric": "CELL_RESOURCE", "op": "GTE", "value": 5 }
+      ],
+      "action": { "type": "HARVEST" }
+    },
+    {
+      "id": "reproduce_on_surplus",
+      "priority": 80,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 110 },
+        { "metric": "ADJACENT_FREE_CELLS", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "REPRODUCE" }
+    },
+    {
+      "id": "rally_on_spotted_enemy",
+      "priority": 72,
+      "weight": 10,
+      "conditions": [
+        { "metric": "VISIBLE_ENEMY_COUNT", "op": "GTE", "value": 2 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 55 },
+        { "metric": "HEARD_ALLY_SIGNAL_RALLY", "op": "EQ", "value": 0 }
+      ],
+      "action": { "type": "BROADCAST", "signal_type": "RALLY" }
+    },
+    {
+      "id": "chase_weakest_enemy",
+      "priority": 70,
+      "weight": 10,
+      "conditions": [
+        { "metric": "VISIBLE_ENEMY_COUNT", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 40 }
+      ],
+      "action": { "type": "MOVE", "move_target": "TOWARD_WEAKEST_ENEMY" }
+    },
+    {
+      "id": "raid_enemy_ore_signal",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [
+        { "metric": "HEARD_ENEMY_SIGNAL_RICH_ORE", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 50 }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ENEMY_SIGNAL",
+        "signal_type": "RICH_ORE"
+      }
+    },
+    {
+      "id": "join_ally_rally",
+      "priority": 55,
+      "weight": 10,
+      "conditions": [
+        { "metric": "HEARD_ALLY_SIGNAL_RALLY", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 45 }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ALLY_SIGNAL",
+        "signal_type": "RALLY"
+      }
+    },
+    {
+      "id": "opportunistic_harvest",
+      "priority": 45,
+      "weight": 10,
+      "conditions": [
+        { "metric": "CELL_RESOURCE", "op": "GTE", "value": 10 },
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 100 }
+      ],
+      "action": { "type": "HARVEST" }
+    },
+    {
+      "id": "seek_food_when_hungry",
+      "priority": 40,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 70 },
+        { "metric": "NEAREST_RESOURCE_DIST", "op": "LT", "value": 999 }
+      ],
+      "action": { "type": "MOVE", "move_target": "TOWARD_NEAREST_RESOURCE" }
+    },
+    {
+      "id": "patrol_center",
+      "priority": 20,
+      "weight": 6,
+      "conditions": [],
+      "action": { "type": "MOVE", "move_target": "TOWARD_MAP_CENTER" }
+    },
+    {
+      "id": "patrol_random",
+      "priority": 20,
+      "weight": 4,
+      "conditions": [],
+      "action": { "type": "MOVE", "move_target": "RANDOM_WALK" }
+    }
+  ]
+}

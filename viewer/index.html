@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101919">
+<title>策略竞技场 | 观战回放</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./panels.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>策略竞技场</h1><span class="workspace-name">观战回放</span></div>
+  <div class="loaders"><button id="demo" type="button">载入示例</button><button id="open" class="primary" type="button"><span aria-hidden="true">↥</span> 打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
+</header>
+<div class="sourcebar"><span id="status" role="status">等待加载回放</span><span class="seed">Seed <b id="seed">—</b></span></div>
+<main>
+  <section class="battle panel" aria-labelledby="field-heading">
+    <div class="section-head"><h2 id="field-heading"><span class="crosshair" aria-hidden="true"></span>战术地图</h2><div class="field-meta"><span id="dimensions">—</span><span id="population">存活 —</span></div></div>
+    <div class="stage">
+      <div class="plot"><canvas id="map" aria-label="战术地图，点击单位以追踪">浏览器需要支持 Canvas 2D。</canvas><div id="empty">选择或拖入 JSONL 回放文件</div></div>
+      <aside class="map-key" aria-label="地图图例与图层">
+        <fieldset><legend>地图图层</legend>
+          <label><input type="checkbox" data-layer="signals" checked>信号波纹</label>
+          <label><input type="checkbox" data-layer="regen" checked>再生矿脉</label>
+          <label><input type="checkbox" data-layer="events" checked>事件特效</label>
+          <label><input type="checkbox" data-layer="ranges" checked>感知范围</label>
+        </fieldset>
+        <div class="key-group"><h3>公开广播</h3><span><i class="ore">◇</i>富矿</span><span><i class="help">＋</i>求助</span><span><i class="rally">⚑</i>集结</span><span><i class="danger">!</i>危险</span></div>
+        <div class="key-group resource-key"><h3>资源密度</h3><div class="ramp"></div><div class="scale"><span>低</span><span>高</span></div></div>
+      </aside>
+    </div>
+    <div class="transport">
+      <div class="timeline"><label for="timeline">Tick <strong id="tick">—</strong><span id="tick-total"></span></label><input id="timeline" type="range" min="0" max="0" value="0" disabled></div>
+      <div class="transport-row"><div class="buttons" role="group" aria-label="回放控制">
+        <button id="first" data-transport disabled aria-label="首帧（Home）" title="首帧（Home）">⇤</button>
+        <button id="back" data-transport disabled aria-label="上一帧（←）" title="上一帧（←）">‹</button>
+        <button id="play" data-transport disabled aria-label="播放（空格）"><span aria-hidden="true">▶</span> 播放</button>
+        <button id="next" data-transport disabled aria-label="下一帧（→）" title="下一帧（→）">›</button>
+        <button id="last" data-transport disabled aria-label="末帧（End）" title="末帧（End）">⇥</button></div>
+        <div class="speeds" role="group" aria-label="播放倍速"><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button><button data-speed="5" aria-pressed="false">5×</button><button data-speed="10" aria-pressed="false">10×</button><button data-speed="20" aria-pressed="false">20×</button></div>
+      </div>
+    </div>
+  </section>
+  <section class="events-panel panel" aria-labelledby="events-heading"><div class="section-head compact"><h2 id="events-heading">当前 Tick 事件</h2><span id="event-count" class="number">—</span></div><div id="events"></div></section>
+  <aside class="sidebar panel" aria-label="对局分析">
+    <div class="tabs" role="group" aria-label="分析视图"><button id="live-tab" aria-pressed="true">实时战况</button><button id="insight-tab" aria-pressed="false">终局洞察</button></div>
+    <div id="live-view"><section class="side-section"><h2>流派排行</h2><div id="standings">等待回放</div></section><section class="side-section"><h2>单位检视</h2><div id="inspector">点击地图上的单位查看详情</div></section></div>
+    <div id="insights" hidden></div>
+  </aside>
+</main>
+<div id="drop-hint" hidden>松开以加载回放</div>
+<script type="module" src="./src/app.js"></script>
+</body></html>

@@ -1,0 +1,93 @@
+{
+  "schema_version": "1.0.0",
+  "id": "nomad_scout_v1",
+  "name": "游走诱饵流",
+  "generation": 0,
+  "parent_ids": [],
+  "rationale": "基线流派3：高机动游走采集，在友军齐聚且状态健康时发送假 RICH_ORE 信号诱敌设伏，遇敌支援友军。",
+  "tags": ["baseline", "nomad", "deception"],
+  "rules": [
+    {
+      "id": "ambush_adjacent_enemy",
+      "priority": 95,
+      "weight": 10,
+      "conditions": [
+        { "metric": "ADJACENT_ENEMY_COUNT", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 35 }
+      ],
+      "action": { "type": "ATTACK", "attack_target": "LOWEST_ENERGY_ENEMY" }
+    },
+    {
+      "id": "evade_when_critical",
+      "priority": 90,
+      "weight": 10,
+      "conditions": [
+        { "metric": "VISIBLE_ENEMY_COUNT", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 35 }
+      ],
+      "action": { "type": "MOVE", "move_target": "AWAY_FROM_NEAREST_ENEMY" }
+    },
+    {
+      "id": "reproduce_fast",
+      "priority": 82,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 100 },
+        { "metric": "ADJACENT_FREE_CELLS", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "REPRODUCE" }
+    },
+    {
+      "id": "emit_decoy_rich_ore",
+      "priority": 74,
+      "weight": 10,
+      "conditions": [
+        { "metric": "VISIBLE_ALLY_COUNT", "op": "GTE", "value": 2 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 75 },
+        { "metric": "CELL_RESOURCE", "op": "EQ", "value": 0 },
+        { "metric": "HEARD_ALLY_SIGNAL_RICH_ORE", "op": "EQ", "value": 0 }
+      ],
+      "action": { "type": "BROADCAST", "signal_type": "RICH_ORE" }
+    },
+    {
+      "id": "harvest_on_spot",
+      "priority": 68,
+      "weight": 10,
+      "conditions": [
+        { "metric": "CELL_RESOURCE", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 120 }
+      ],
+      "action": { "type": "HARVEST" }
+    },
+    {
+      "id": "answer_ally_help",
+      "priority": 62,
+      "weight": 10,
+      "conditions": [
+        { "metric": "HEARD_ALLY_SIGNAL_HELP", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 55 }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ALLY_SIGNAL",
+        "signal_type": "HELP"
+      }
+    },
+    {
+      "id": "seek_nearest_ore",
+      "priority": 50,
+      "weight": 10,
+      "conditions": [
+        { "metric": "NEAREST_RESOURCE_DIST", "op": "LT", "value": 999 }
+      ],
+      "action": { "type": "MOVE", "move_target": "TOWARD_NEAREST_RESOURCE" }
+    },
+    {
+      "id": "roam_map",
+      "priority": 10,
+      "weight": 10,
+      "conditions": [],
+      "action": { "type": "MOVE", "move_target": "RANDOM_WALK" }
+    }
+  ]
+}

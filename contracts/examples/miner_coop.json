@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0.0",
+  "id": "miner_coop_v1",
+  "name": "协作采集流",
+  "generation": 0,
+  "parent_ids": [],
+  "rationale": "基线流派1：优先采集富矿并通过 RICH_ORE 信号呼叫友军抱团，高能繁殖，低能遇强敌撤退并呼救。",
+  "tags": ["baseline", "economic", "cooperative"],
+  "rules": [
+    {
+      "id": "self_defense_finish",
+      "priority": 95,
+      "weight": 10,
+      "conditions": [
+        { "metric": "ADJACENT_ENEMY_COUNT", "op": "GTE", "value": 1 },
+        { "metric": "NEAREST_ENEMY_ENERGY", "op": "LTE", "value": 35 }
+      ],
+      "action": { "type": "ATTACK", "attack_target": "LOWEST_ENERGY_ENEMY" }
+    },
+    {
+      "id": "call_help_when_low",
+      "priority": 90,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 45 },
+        { "metric": "VISIBLE_ENEMY_COUNT", "op": "GTE", "value": 1 },
+        { "metric": "HEARD_ALLY_SIGNAL_HELP", "op": "EQ", "value": 0 }
+      ],
+      "action": { "type": "BROADCAST", "signal_type": "HELP" }
+    },
+    {
+      "id": "flee_strong_enemy",
+      "priority": 85,
+      "weight": 10,
+      "conditions": [
+        { "metric": "VISIBLE_ENEMY_COUNT", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 65 },
+        { "metric": "VISIBLE_ALLY_COUNT", "op": "EQ", "value": 0 }
+      ],
+      "action": { "type": "MOVE", "move_target": "AWAY_FROM_NEAREST_ENEMY" }
+    },
+    {
+      "id": "reproduce_healthy",
+      "priority": 80,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 105 },
+        { "metric": "ADJACENT_FREE_CELLS", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "REPRODUCE" }
+    },
+    {
+      "id": "broadcast_rich_ore",
+      "priority": 72,
+      "weight": 10,
+      "conditions": [
+        { "metric": "CELL_RESOURCE", "op": "GTE", "value": 45 },
+        { "metric": "VISIBLE_ALLY_COUNT", "op": "LTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 50 },
+        { "metric": "HEARD_ALLY_SIGNAL_RICH_ORE", "op": "EQ", "value": 0 }
+      ],
+      "action": { "type": "BROADCAST", "signal_type": "RICH_ORE" }
+    },
+    {
+      "id": "harvest_current_tile",
+      "priority": 70,
+      "weight": 10,
+      "conditions": [
+        { "metric": "CELL_RESOURCE", "op": "GTE", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "LT", "value": 140 }
+      ],
+      "action": { "type": "HARVEST" }
+    },
+    {
+      "id": "move_to_richest_visible",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [
+        { "metric": "MAX_VISIBLE_RESOURCE", "op": "GTE", "value": 15 }
+      ],
+      "action": { "type": "MOVE", "move_target": "TOWARD_RICHEST_RESOURCE" }
+    },
+    {
+      "id": "follow_ally_ore_signal",
+      "priority": 50,
+      "weight": 10,
+      "conditions": [
+        { "metric": "HEARD_ALLY_SIGNAL_RICH_ORE", "op": "GTE", "value": 1 }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ALLY_SIGNAL",
+        "signal_type": "RICH_ORE"
+      }
+    },
+    {
+      "id": "move_to_any_resource",
+      "priority": 40,
+      "weight": 10,
+      "conditions": [
+        { "metric": "NEAREST_RESOURCE_DIST", "op": "LT", "value": 999 }
+      ],
+      "action": { "type": "MOVE", "move_target": "TOWARD_NEAREST_RESOURCE" }
+    },
+    {
+      "id": "explore_random",
+      "priority": 10,
+      "weight": 10,
+      "conditions": [],
+      "action": { "type": "MOVE", "move_target": "RANDOM_WALK" }
+    }
+  ]
+}

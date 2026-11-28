@@ -1,0 +1,169 @@
+"""Evaluate a generation, breed from its report, then publish the next checkpoint."""
+import hashlib
+import json
+import random
+import re
+from copy import deepcopy
+from pathlib import Path
+
+from .common import BASELINES, read_json, validator, write_json, write_text
+from .reporter import build_report, markdown, rank_key, rule_diff
+from .strategist import MutationContext, RandomMutator, available_id
+from .tournament import evaluate, seeds_for
+from .validator import StrategyGatekeeper
+
+
+def require_valid(candidate, gate):
+    result = gate.validate(candidate)
+    if not result.valid:
+        raise ValueError(" | ".join(result.errors))
+    return result.strategy
+
+
+def safe_fallback(gate, slot, generation, parent, used):
+    result = gate.validate(parent)
+    origin = "fallback_parent" if result.valid else "fallback_baseline"
+    source = result.strategy if result.valid else require_valid(read_json(BASELINES[slot % len(BASELINES)]), gate)
+    child = deepcopy(source)
+    stem = f"s{slot}_g{generation:02d}_fb"
+    sid = available_id(stem, used | {source["id"]})
+    child.update(id=sid, generation=generation, parent_ids=[source["id"]],
+                 rationale=f"候选未通过校验，沿用已校验策略 {source['id']} 的规则。")
+    return require_valid(child, gate), source, origin
+
+
+def breed(population, report, strategist, seed, next_gen, elite_count, retries, gate):
+    elite_slots = [row["lineage_slot"] for row in report["standings"][:elite_count]]
+    elites = [population[slot] for slot in elite_slots]
+    used = {s["id"] for s in elites}
+    children, origins, records = [], [], []
+    for slot, parent in enumerate(population):
+        errors, previous = [], []
+        attempts = 0
+        primary = parent
+        if slot in elite_slots:
+            child, outcome, origin = deepcopy(parent), "elite_kept", "elite"
+            parent_ids = [parent["id"]]
+        else:
+            for attempts in range(1, retries + 2):
+                rng = random.Random(f"{seed}/{next_gen}/{slot}/{attempts}")
+                ctx = MutationContext(deepcopy(report), slot, deepcopy(parent), deepcopy(elites),
+                                      next_gen, rng, attempts, previous.copy(), frozenset(used))
+                try:
+                    proposal = strategist.propose(ctx)
+                    candidate = require_valid(proposal.candidate, gate)
+                    if candidate["generation"] != next_gen:
+                        raise ValueError("incorrect child generation")
+                    if candidate["id"] in used:
+                        raise ValueError(f"duplicate strategy_id {candidate['id']!r}")
+                    sources = {s["id"]: s for s in (parent, *elites) if s}
+                    if not candidate["parent_ids"] or any(sid not in sources for sid in candidate["parent_ids"]):
+                        raise ValueError("parent_ids must identify the supplied parent or elites")
+                    primary = sources[candidate["parent_ids"][0]]
+                    if candidate["rules"] == primary["rules"]:
+                        raise ValueError("unchanged primary parent rules")
+                    candidate["rationale"] = proposal.rationale
+                    child = require_valid(candidate, gate)
+                except Exception as exc:
+                    # The strategy plugin is an isolation boundary. Record one rejection per proposal.
+                    previous = [f"{type(exc).__name__}: {exc}"]
+                    errors.append(f"attempt {attempts}: {previous[0]}"[:500])
+                    continue
+                origin = "mutated"
+                outcome = "accepted" if attempts == 1 else "retried_accepted"
+                break
+            else:
+                child, primary, origin = safe_fallback(gate, slot, next_gen, parent, used)
+                outcome = origin
+            used.add(child["id"])
+            parent_ids = child["parent_ids"]
+        records.append(dict(lineage_slot=slot, parent_ids=parent_ids, resulting_strategy_id=child["id"],
+                            outcome=outcome, attempts=attempts, rejection_reasons=errors,
+                            diff_summary=rule_diff(primary, child)))
+        children.append(child)
+        origins.append(origin)
+    return children, origins, records
+
+
+def champion(generation, row):
+    keys = ("strategy_id", "strategy_name", "strategy_path", "lineage_slot", "avg_score", "win_rate")
+    return {"generation": generation, **{key: row[key] for key in keys}}
+
+
+def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_replays=True,
+        preflight=True, strategist=None):
+    validator("generation_stats", "run_config").validate(config)
+    p = len(initial_paths)
+    if (p != config["population_size"] or config["factions_per_match"] > p or config["elite_count"] > p
+            or not 0 <= seed < 2**64 or workers < 1):
+        raise ValueError("invalid population, factions, elites, workers or uint64 seed")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", run_id):
+        raise ValueError("invalid run_id")
+    if not engine.is_file():
+        raise ValueError(f"engine not found: {engine}")
+    gate = StrategyGatekeeper()
+    population = []
+    for path in initial_paths:
+        try:
+            population.append(require_valid(path.read_bytes(), gate))
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+    if len({s["id"] for s in population}) != p:
+        raise ValueError("duplicate strategy_id in initial population")
+    root = Path(root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if any(root.iterdir()):
+        raise ValueError(f"output directory must be empty: {root}")
+    (root / "gen_000").mkdir()  # Exclusive claim, including when a second run races this one.
+    origins, mutations = ["initial"] * p, []
+    strategist = strategist or RandomMutator()
+    summary = dict(completed_generations=0, total_matches=0, total_mutations_attempted=0,
+                   total_validation_rejections=0, total_fallbacks=0)
+    # Reproducible creation epoch. Operational wall-clock times do not enter the run.
+    stats = dict(schema_version="1.0.0", run_id=run_id, created_at="1970-01-01T00:00:00Z",
+                 engine_version="sha256-" + hashlib.sha256(engine.read_bytes()).hexdigest()[:32],
+                 mutator_mode="random", evolution_seed=seed, config=config, generations=[], summary=summary)
+    best_key = None
+    for gen in range(config["generations"]):
+        dirname = f"gen_{gen:03d}"
+        # Slot-based filenames also support valid IDs such as 'con' on Windows.
+        paths = [f"{dirname}/strategies/slot_{s:02d}.json" for s in range(p)]
+        for path, strategy in zip(paths, population):
+            write_json(root / path, strategy)
+        seeds = seeds_for(seed, gen, config["seeds_per_generation"])
+        replay = f"replays/{dirname}.jsonl" if save_replays else None
+        matches = evaluate(engine, root, paths, [s["id"] for s in population], seeds,
+                           config["factions_per_match"], config["rules_params"], workers,
+                           root / replay if replay else None, preflight)
+        if gen == 0 and replay:
+            with (root / replay).open(encoding="utf-8") as fp:
+                stats["engine_version"] = json.loads(fp.readline())["engine_version"]
+        report = build_report(gen, population, paths, origins, matches, mutations)
+        record = dict(generation=gen, seeds=seeds, matches_played=len(matches), representative_replay=replay,
+                      standings=report["standings"], mutations=mutations)
+        leader = record["standings"][0]
+        key = rank_key(leader)
+        summary["final_champion"] = champion(gen, leader)
+        if best_key is None or key < best_key:
+            best_key = key
+            summary["best_overall"] = summary["final_champion"]
+        summary["completed_generations"] += 1
+        summary["total_matches"] += len(matches)
+        summary["total_mutations_attempted"] += sum(m["attempts"] for m in mutations)
+        summary["total_validation_rejections"] += sum(len(m["rejection_reasons"]) for m in mutations)
+        summary["total_fallbacks"] += sum(m["outcome"].startswith("fallback_") for m in mutations)
+        stats["generations"].append(record)
+        # Earlier records are immutable. Validate changes before publishing each checkpoint.
+        if gen in (0, config["generations"] - 1):
+            validator("generation_stats").validate(stats)
+        else:
+            validator("generation_stats", "generation_record").validate(record)
+            validator("generation_stats", "run_summary").validate(summary)
+        write_json(root / dirname / "report.json", report)
+        write_text(root / dirname / "report.md", markdown(report))
+        write_json(root / "generation_stats.json", stats)
+        if gen + 1 < config["generations"]:
+            population, origins, mutations = breed(population, report, strategist, seed, gen + 1,
+                                                   config["elite_count"], config["max_retries"], gate)
+    return stats
+

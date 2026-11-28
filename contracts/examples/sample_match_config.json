@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0.0",
+  "match_id": "baseline_3way_seed42",
+  "seed": 42,
+  "factions": [
+    {
+      "strategy_path": "miner_coop.json",
+      "color_hint": "#2E86AB",
+      "label": "协作采集流"
+    },
+    {
+      "strategy_path": "raider_aggro.json",
+      "color_hint": "#D64933",
+      "label": "激进掠夺流"
+    },
+    {
+      "strategy_path": "nomad_scout.json",
+      "color_hint": "#2CA58D",
+      "label": "游走诱饵流"
+    }
+  ],
+  "rules_params": {
+    "map_width": 32,
+    "map_height": 32,
+    "max_ticks": 400
+  }
+}

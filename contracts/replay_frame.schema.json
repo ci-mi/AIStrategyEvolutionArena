@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-strategy-arena.local/contracts/replay_frame.schema.json",
+  "title": "ReplayRecord",
+  "description": "Schema for each JSONL line in replay.jsonl (header, frame, or summary) produced by arena_sim.",
+  "oneOf": [
+    { "$ref": "#/$defs/header_record" },
+    { "$ref": "#/$defs/frame_record" },
+    { "$ref": "#/$defs/summary_record" }
+  ],
+  "$defs": {
+    "signal_type": {
+      "type": "string",
+      "enum": ["RICH_ORE", "HELP", "RALLY", "DANGER"]
+    },
+    "action_type": {
+      "type": "string",
+      "enum": ["IDLE", "HARVEST", "MOVE", "ATTACK", "REPRODUCE", "BROADCAST"]
+    },
+    "rules_params_full": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "map_width",
+        "map_height",
+        "max_ticks",
+        "stop_on_last_faction_standing",
+        "initial_units_per_faction",
+        "max_units_per_faction",
+        "initial_energy",
+        "max_energy",
+        "vision_radius",
+        "signal_radius",
+        "signal_ttl",
+        "upkeep_cost",
+        "move_cost",
+        "harvest_cost",
+        "harvest_amount",
+        "attack_cost",
+        "attack_damage",
+        "kill_bounty",
+        "corpse_drop_max",
+        "broadcast_cost",
+        "reproduce_threshold",
+        "reproduce_cost",
+        "child_initial_energy",
+        "resource_cluster_count",
+        "max_cell_resource",
+        "regen_tile_threshold",
+        "regen_interval",
+        "regen_amount"
+      ],
+      "properties": {
+        "map_width": { "type": "integer", "minimum": 16, "maximum": 128 },
+        "map_height": { "type": "integer", "minimum": 16, "maximum": 128 },
+        "max_ticks": { "type": "integer", "minimum": 10, "maximum": 5000 },
+        "stop_on_last_faction_standing": { "type": "boolean" },
+        "initial_units_per_faction": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "max_units_per_faction": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "initial_energy": { "type": "integer", "minimum": 10, "maximum": 500 },
+        "max_energy": { "type": "integer", "minimum": 20, "maximum": 1000 },
+        "vision_radius": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "signal_radius": { "type": "integer", "minimum": 1, "maximum": 40 },
+        "signal_ttl": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "upkeep_cost": { "type": "integer", "minimum": 0, "maximum": 20 },
+        "move_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "harvest_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "harvest_amount": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "attack_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "attack_damage": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "kill_bounty": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "corpse_drop_max": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "broadcast_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "reproduce_threshold": { "type": "integer", "minimum": 10, "maximum": 1000 },
+        "reproduce_cost": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "child_initial_energy": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "resource_cluster_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "max_cell_resource": { "type": "integer", "minimum": 10, "maximum": 1000 },
+        "regen_tile_threshold": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "regen_interval": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "regen_amount": { "type": "integer", "minimum": 0, "maximum": 50 }
+      }
+    },
+    "header_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type",
+        "schema_version",
+        "engine_version",
+        "seed",
+        "rules_params",
+        "factions",
+        "initial_regen_tiles"
+      ],
+      "properties": {
+        "record_type": { "const": "header" },
+        "schema_version": { "const": "1.0.0" },
+        "engine_version": { "type": "string", "minLength": 1 },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "rules_params": { "$ref": "#/$defs/rules_params_full" },
+        "factions": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["faction_index", "strategy_id", "strategy_name", "color_hint"],
+            "properties": {
+              "faction_index": { "type": "integer", "minimum": 0, "maximum": 5 },
+              "strategy_id": { "type": "string", "minLength": 1 },
+              "strategy_name": { "type": "string", "minLength": 1 },
+              "color_hint": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+            }
+          }
+        },
+        "initial_regen_tiles": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              { "type": "integer", "minimum": 0 },
+              { "type": "integer", "minimum": 0 }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "unit_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "faction", "x", "y", "energy", "action", "matched_rule_id"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "energy": { "type": "integer", "minimum": 1 },
+        "action": { "$ref": "#/$defs/action_type" },
+        "matched_rule_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "signal_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "emitter_id", "faction", "x", "y", "signal_type", "tick_emitted", "expires_at_tick"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "emitter_id": { "type": "integer", "minimum": 1 },
+        "faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "signal_type": { "$ref": "#/$defs/signal_type" },
+        "tick_emitted": { "type": "integer", "minimum": 0 },
+        "expires_at_tick": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "tick_event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "attacker_id", "target_id", "attacker_faction", "target_faction", "x", "y", "damage"],
+          "properties": {
+            "type": { "const": "ATTACK" },
+            "attacker_id": { "type": "integer", "minimum": 1 },
+            "target_id": { "type": "integer", "minimum": 1 },
+            "attacker_faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "target_faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "damage": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "killer_id", "killer_faction", "victim_id", "victim_faction", "x", "y", "corpse_drop", "bounty"],
+          "properties": {
+            "type": { "const": "KILL" },
+            "killer_id": { "type": "integer", "minimum": 1 },
+            "killer_faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "victim_id": { "type": "integer", "minimum": 1 },
+            "victim_faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "corpse_drop": { "type": "integer", "minimum": 0 },
+            "bounty": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "parent_id", "child_id", "faction", "x", "y"],
+          "properties": {
+            "type": { "const": "REPRODUCE" },
+            "parent_id": { "type": "integer", "minimum": 1 },
+            "child_id": { "type": "integer", "minimum": 1 },
+            "faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "signal_id", "emitter_id", "faction", "x", "y", "signal_type"],
+          "properties": {
+            "type": { "const": "BROADCAST" },
+            "signal_id": { "type": "integer", "minimum": 1 },
+            "emitter_id": { "type": "integer", "minimum": 1 },
+            "faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "signal_type": { "$ref": "#/$defs/signal_type" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "unit_id", "faction", "x", "y"],
+          "properties": {
+            "type": { "const": "STARVE" },
+            "unit_id": { "type": "integer", "minimum": 1 },
+            "faction": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "frame_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_type", "tick", "units", "resources", "signals", "events"],
+      "properties": {
+        "record_type": { "const": "frame" },
+        "tick": { "type": "integer", "minimum": 0 },
+        "units": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/unit_snapshot" }
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              { "type": "integer", "minimum": 0 },
+              { "type": "integer", "minimum": 0 },
+              { "type": "integer", "minimum": 1 }
+            ],
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "signals": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/signal_snapshot" }
+        },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tick_event" }
+        }
+      }
+    },
+    "faction_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "faction_index",
+        "strategy_id",
+        "rank",
+        "score",
+        "alive_units",
+        "total_alive_energy",
+        "kills",
+        "deaths",
+        "births",
+        "total_harvested",
+        "attacks_made",
+        "broadcasts_sent",
+        "avg_lifespan_ticks_x100",
+        "rule_hit_counts",
+        "death_heatmap_buckets"
+      ],
+      "properties": {
+        "faction_index": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "strategy_id": { "type": "string", "minLength": 1 },
+        "rank": { "type": "integer", "minimum": 1, "maximum": 6 },
+        "score": { "type": "integer", "minimum": 0 },
+        "alive_units": { "type": "integer", "minimum": 0 },
+        "total_alive_energy": { "type": "integer", "minimum": 0 },
+        "kills": { "type": "integer", "minimum": 0 },
+        "deaths": { "type": "integer", "minimum": 0 },
+        "births": { "type": "integer", "minimum": 0 },
+        "total_harvested": { "type": "integer", "minimum": 0 },
+        "attacks_made": { "type": "integer", "minimum": 0 },
+        "broadcasts_sent": { "type": "integer", "minimum": 0 },
+        "avg_lifespan_ticks_x100": { "type": "integer", "minimum": 0 },
+        "rule_hit_counts": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "death_heatmap_buckets": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "summary_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type",
+        "schema_version",
+        "seed",
+        "total_ticks",
+        "termination_reason",
+        "winner_faction",
+        "rankings"
+      ],
+      "properties": {
+        "record_type": { "const": "summary" },
+        "schema_version": { "const": "1.0.0" },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "total_ticks": { "type": "integer", "minimum": 1 },
+        "termination_reason": {
+          "type": "string",
+          "enum": ["ELIMINATION", "MAX_TICKS"]
+        },
+        "winner_faction": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 5
+        },
+        "rankings": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/faction_summary" }
+        }
+      }
+    }
+  }
+}

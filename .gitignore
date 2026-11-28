@@ -1,0 +1,33 @@
+# Build artifacts (C++ / CMake / MSVC)
+build/
+engine/build/
+out/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.dll
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Runtime outputs & replays
+runs/
+replays/
+*.jsonl
+!contracts/examples/*.jsonl
+
+# Local secrets & IDE files
+.env
+.env.local
+.vs/
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
