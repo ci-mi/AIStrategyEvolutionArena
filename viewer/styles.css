@@ -88,7 +88,7 @@ button.primary:active:enabled, #play:active:enabled {background: #DCA334;}
 .seed b {color: var(--ink);}
 main {
   display: grid;
-  grid-template: "battle side" minmax(0,1fr) "battle events" 178px / minmax(0,1fr) clamp(370px,33vw,540px);
+  grid-template: "battle side" minmax(0,1fr) "battle events" 150px / minmax(0,1fr) clamp(370px,33vw,540px);
   gap: 12px;
   height: calc(100dvh - 96px);
   min-height: 580px;
@@ -160,9 +160,9 @@ main {
 .tabs {margin: 10px 12px 0;}
 .tabs button {flex: 1;}
 #live-view, #insights {min-height: 0; overflow: auto; scrollbar-gutter: stable;}
-.side-section {padding: 14px;}
+.side-section {padding: 8px 12px;}
 .side-section+.side-section {border-top: 1px solid var(--line);}
-.side-section h2 {margin-bottom: 8px;}
+.side-section h2 {margin-bottom: 5px;}
 #drop-hint {position: fixed; inset: 12px; z-index: 9; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 12px; color: var(--accent); background: #111620EC; font-size: 20px; pointer-events: none;}
 @media (max-width: 1040px) {
   main {grid-template-columns: minmax(0,1fr) 350px;}
@@ -203,3 +203,9 @@ main {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important;}
 }
+
+.camera-controls {display: flex; flex: none; gap: 2px; margin-right: auto;}
+.camera-controls button {padding: 3px 6px; min-height: 26px;}
+#zoom-reset {min-width: 50px; font: 12px var(--mono);}
+#map.is-zoomed {cursor: grab; touch-action: none;}
+#map.is-dragging {cursor: grabbing;}

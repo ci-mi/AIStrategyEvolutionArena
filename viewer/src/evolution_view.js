@@ -1,5 +1,6 @@
 import {optionalArtifacts} from './optional_artifacts.js';
-import {lineageSeries} from './stats_parser.js';
+import {buildEvolutionReport, downloadFile} from './report_export.js';
+import {lineageSeries, formatMetric, metricNames} from './stats_parser.js';
 import {ruleDiff, conditionDiff} from './rule_diff.js';
 import {createFactionBadge, getFactionStyle} from './factions.js';
 
@@ -10,7 +11,7 @@ const outcomes = {elite_kept:'精英保留', accepted:'首次通过', retried_ac
     fallback_parent:'回退父代', fallback_baseline:'回退基线'};
 const diffKinds = [['added', '新增'], ['removed', '删除'], ['modified', '修改']];
 const percent = value => (value * 100).toFixed(1) + '%';
-const axisScore = new Intl.NumberFormat('zh-CN', {notation:'compact', maximumFractionDigits:2});
+const shortOrigins = {initial:'初始', elite:'精英', llm:'LLM', mutated:'变异', fallback_parent:'回退', fallback_baseline:'回退'};
 
 function element(tag, text, cls) {
     const node = document.createElement(tag);
@@ -65,6 +66,11 @@ export function evolutionView({watch, status}) {
     const hidden = new Set(), files = new Map();
     const selected = () => stats.generations[generation];
     const chart = $('curve');
+    const matrix = $('evo-matrix'), compare = $('compare-target');
+    let reportDetails, exportData = null, excluded;
+    const candidates = new Map();
+    const rowAt = (gen, id) => stats.generations[gen].standings.find(r => r.lineage_slot === id);
+    const current = () => rowAt(generation, slot);
     let chartWidth = 0;
 
     function updateChartSelection() {
@@ -87,12 +93,14 @@ export function evolutionView({watch, status}) {
         chart.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
         const metric = $('metric').value;
         const series = lineageSeries(stats, metric);
-        const max = metric === 'win_rate' ? 100 : Math.max(1, ...series.map(line => line.reduce((m,p) => Math.max(m,p.value),0)));
+        const peak = Math.max(1, ...series.map(line => line.reduce((m,p) => Math.max(m,p.value),0)));
+        const integer = metric === 'total_kills' || metric === 'total_harvested';
+        const max = metric === 'win_rate' ? 100 : integer ? 4 * Math.ceil(peak / 4) : peak;
         const last = stats.generations.length - 1;
         const right = width - (String(last).length * 4 + 18);
         const ticks = [0, .25, .5, .75, 1].map(ratio => {
             const value = max * ratio;
-            return {ratio, label: metric === 'win_rate' ? value + '%' : axisScore.format(value)};
+            return {ratio, label: formatMetric(metric, value)};
         });
         const left = Math.max(42, ...ticks.map(tick => tick.label.length * 8 + 12));
         const x = gen => left + (last ? gen / last : .5) * (right - left);
@@ -119,7 +127,7 @@ export function evolutionView({watch, status}) {
             for (const point of line) {
                 const row = point.row;
                 const title = 'Gen ' + point.generation + ' / ' + row.strategy_name + ' (' + row.strategy_id + ') / ' +
-                    origins[row.origin] + ' / 第 ' + row.rank + ' 名 / 胜率 ' + percent(row.win_rate) + ' / 均分 ' + row.avg_score.toFixed(2);
+                    origins[row.origin] + ' / 第 ' + row.rank + ' 名 / ' + metricNames[metric] + ' ' + formatMetric(metric,point.value);
                 const group = svg('g', {transform:'translate(' + x(point.generation) + ' ' + y(point.value) + ')',
                     tabindex:0, role:'button', 'aria-label':title, 'aria-pressed':false, 'data-gen':point.generation, 'data-slot':id});
                 const badge = createFactionBadge(id, 14);
@@ -141,9 +149,48 @@ export function evolutionView({watch, status}) {
         if (stats && Math.floor(chart.getBoundingClientRect().width) !== chartWidth) curve();
     }).observe(chart);
 
+    function updateMatrixSelection() {
+        matrix.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+        matrix.querySelector('[data-matrix-gen="'+generation+'"][data-matrix-slot="'+slot+'"]')?.setAttribute('aria-pressed','true');
+    }
+    function renderMatrix() {
+        const metric = $('metric').value;
+        const series = lineageSeries(stats, metric);
+        const max = Math.max(0, ...series.map(line => line.reduce((n,p) => Math.max(n,p.value),0)));
+        const head = element('tr');
+        head.append(element('th','谱系'));
+        for (const gen of stats.generations) head.append(element('th','Gen ' + gen.generation));
+        matrix.querySelector('thead').replaceChildren(head);
+        const body = document.createDocumentFragment();
+        for (const [id, line] of series.entries()) {
+            const tr = element('tr'), label = element('th');
+            label.scope = 'row';
+            label.append(createFactionBadge(id), '槽 ' + id + ' / ' + line[0].row.strategy_name);
+            tr.append(label);
+            for (const point of line) {
+                const {row, generation:g, value} = point;
+                const td = element('td'), cell = element('button');
+                const rank = element('span','#'+row.rank, row.rank === 1 ? 'first-rank' : '');
+                cell.dataset.matrixGen = g;
+                cell.dataset.matrixSlot = id;
+                cell.style.setProperty('--heat', .04 + (max ? value / max : 0) * .20);
+                cell.setAttribute('aria-pressed','false');
+                cell.title = 'Gen '+g+' / '+row.strategy_id+' / '+metricNames[metric];
+                cell.append(element('strong',formatMetric(metric,value)), rank, element('small',shortOrigins[row.origin]));
+                cell.onclick = () => select(g,id);
+                td.append(cell);
+                tr.append(td);
+            }
+            body.append(tr);
+        }
+        matrix.querySelector('tbody').replaceChildren(body);
+        updateMatrixSelection();
+    }
+
     function legend() {
         const buttons = [...stats.generations[0].standings].sort((a,b) => a.lineage_slot - b.lineage_slot).map(row => {
             const id = row.lineage_slot, button = element('button');
+            button.dataset.slot = id;
             button.append(createFactionBadge(id), document.createTextNode(id + ' / ' + row.strategy_name));
             button.setAttribute('aria-pressed', 'true');
             button.onclick = () => {
@@ -156,27 +203,77 @@ export function evolutionView({watch, status}) {
         $('legend').replaceChildren(...buttons);
     }
 
-    function strategy(path) {
+    async function strategy(path) {
         const url = artifactURL(path, source);
         if (!files.has(url)) files.set(url, readArtifact(url).then(response => response.json()).catch(error => {files.delete(url); throw error;}));
         return files.get(url);
     }
+    function buildCompareOptions() {
+        candidates.clear();
+        excluded = null;
+        const auto = element('option','主父代（自动）');
+        auto.value = 'auto';
+        compare.replaceChildren(auto);
+        for (const gen of stats.generations) {
+            const group = element('optgroup');
+            group.label = 'Gen ' + gen.generation;
+            compare.append(group);
+            for (const row of gen.standings) {
+                const opt = element('option','Gen '+gen.generation+' / 槽 '+row.lineage_slot+' / '+row.strategy_name+' ('+row.strategy_id+')');
+                opt.value = gen.generation + ':' + row.lineage_slot;
+                group.append(opt);
+                candidates.set(opt.value,{group,opt});
+            }
+        }
+    }
+
+    function excludeCurrent() {
+        const key = generation + ':' + slot;
+        if (excluded?.opt.value === key) return;
+        if (compare.value === key) compare.value = 'auto';
+        if (excluded) excluded.group.append(excluded.opt);
+        excluded = candidates.get(key);
+        excluded.opt.remove();
+    }
+
     async function details(row, mutation) {
         const version = ++revision;
         const panel = $('rule-details');
         panel.replaceChildren();
-        if (!mutation) return;
-        const parent = stats.generations[generation-1]?.standings.find(r=>r.strategy_id===mutation.parent_ids[0]);
+        const manual = compare.value !== 'auto';
+        const parent = manual ? rowAt(...compare.value.split(':').map(Number)) :
+            stats.generations[generation-1]?.standings.find(r=>r.strategy_id===mutation?.parent_ids[0]);
+        const label = parent ? parent.strategy_id + ' → ' + row.strategy_id : '';
+        const context = {manual, label};
+        const missing = '跨策略明细对比需要配套策略文件（请通过本地 HTTP 服务打开运行目录）';
+        if (manual) $('diff-summary').replaceChildren(element('p', label));
+        exportData = null;
+        const button = $('export-strategy');
+        button.disabled = true;
+        button.title = '当前来源未提供配套策略文件';
+        if (source) strategy(row.strategy_path).then(data => {
+            if (version === revision && data.id === row.strategy_id) {
+                exportData = data;
+                button.disabled = false;
+                button.title = row.strategy_id + '.json';
+            }
+        }).catch(() => {});
+        if (!manual && !mutation) return context;
         if (!source || !parent) {
-            panel.textContent = '当前来源未提供配套策略文件，已展示概要差异。';
-            return;
+            context.note = panel.textContent = manual ? missing : '当前来源未提供配套策略文件，已展示概要差异。';
+            return context;
         }
-        panel.textContent = '正在读取父代与子代策略…';
+        panel.textContent = '正在读取配套策略文件…';
         try {
             const [before, after] = await Promise.all([strategy(parent.strategy_path),strategy(row.strategy_path)]);
-            if (version !== revision) return;
             if (before.id !== parent.strategy_id || after.id !== row.strategy_id) throw Error('策略 ID 不匹配');
             const diff = ruleDiff(before, after);
+            context.diff = diff;
+            if (version !== revision) return context;
+            if (manual) {
+                for (const [kind, caption] of diffKinds)
+                    $('diff-summary').append(element('span',caption+' / '+diff[kind].length,kind));
+            }
             panel.replaceChildren();
             for (const [kind, label] of diffKinds) {
                 for (const rule of diff[kind]) {
@@ -198,8 +295,10 @@ export function evolutionView({watch, status}) {
             }
             if (!panel.childElementCount) panel.textContent = '已核对两份策略，规则定义一致。';
         } catch {
-            if (version === revision) panel.textContent = '配套策略文件不可用，已保留概要差异。';
+            context.note = manual ? missing : '配套策略文件不可用，已保留概要差异。';
+            if (version === revision) panel.textContent = context.note;
         }
+        return context;
     }
 
     function select(gen, id) {
@@ -234,7 +333,13 @@ export function evolutionView({watch, status}) {
             tr.setAttribute('aria-selected', String(active));
             tr.querySelector('button').setAttribute('aria-pressed', String(active));
         }
+        if (hidden.delete(slot)) {
+            $('legend').querySelector('[data-slot="'+slot+'"]').setAttribute('aria-pressed','true');
+            curve();
+        }
         updateChartSelection();
+        updateMatrixSelection();
+        excludeCurrent();
         const row = record.standings.find(entry => entry.lineage_slot === slot);
         const mutation = record.mutations.find(item => item.lineage_slot === slot);
         const parents = mutation?.parent_ids.join(', ') || row.parent_ids.join(', ') || '初始种群';
@@ -249,9 +354,22 @@ export function evolutionView({watch, status}) {
             for (const [kind,label] of diffKinds)
                 summary.append(element('span', label + ' / ' + (mutation.diff_summary[kind+'_rules'].join(', ') || '无'), kind));
         }
-        details(row, mutation);
+        reportDetails = details(row, mutation);
     }
-    $('metric').onchange = curve;
+    $('metric').onchange = () => {curve(); renderMatrix();};
+    compare.onchange = () => select(generation,slot);
+    $('export-strategy').onclick = () => {
+        if (!exportData) return;
+        const name = current().strategy_id + '.json';
+        downloadFile(name,'application/json',JSON.stringify(exportData,null,2)+'\n');
+        status('已导出策略 ' + name);
+    };
+    $('export-report').onclick = async () => {
+        const name = stats.run_id + '_report.md';
+        const report = buildEvolutionReport(stats,generation,slot,await reportDetails);
+        downloadFile(name,'text/markdown;charset=utf-8',report);
+        status('已导出分析报告 ' + name);
+    };
     $('generation').onchange = () => select(Number($('generation').value),slot);
     $('watch').onclick = () => {
         const path = selected().representative_replay;
@@ -266,7 +384,9 @@ export function evolutionView({watch, status}) {
         $('generation').replaceChildren(...stats.generations.map(g=>{
             const node=element('option','Gen '+g.generation); node.value=g.generation; return node;
         }));
+        buildCompareOptions();
         legend();
+        renderMatrix();
         select(0, stats.generations[0].standings[0].lineage_slot);
         curve();
     };

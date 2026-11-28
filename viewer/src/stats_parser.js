@@ -35,6 +35,21 @@ export function parseStats(text, schema) {
     return stats;
 }
 
+export const metricNames = {
+    win_rate:'胜率', avg_score:'平均分', total_kills:'总击杀', total_harvested:'总采集量',
+    avg_alive_units:'平均存活单位', avg_lifespan_ticks:'平均寿命',
+};
+
+const decimal = new Intl.NumberFormat('zh-CN', {minimumFractionDigits:1, maximumFractionDigits:2, useGrouping:false});
+
+// The chart and matrix both use percentage points for win rate.
+export function formatMetric(metric, value) {
+    if (metric === 'win_rate') return value.toFixed(1) + '%';
+    if (metric === 'total_kills' || metric === 'total_harvested') return String(Math.round(value));
+    return decimal.format(value)
+        + (metric === 'avg_lifespan_ticks' ? ' Tick' : '');
+}
+
 export function lineageSeries(stats, metric) {
     return Array.from({length: stats.config.population_size}, (_, slot) =>
         stats.generations.map(gen => {

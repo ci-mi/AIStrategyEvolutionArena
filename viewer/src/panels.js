@@ -1,5 +1,6 @@
 import {createFactionBadge, getFactionStyle} from './factions.js';
 import {eventNames, signalNames} from './announcer.js';
+import {adjacentTick} from './timeline.js';
 import {compareStandings} from './parser.js';
 
 const metrics = [
@@ -239,10 +240,19 @@ function eventRow(event, replay) {
   return row;
 }
 
-function renderEvents(host, events, replay, filter) {
+function renderEvents(host, events, replay, filter, tick) {
   if (!events.length) {
     const message = filter === 'ALL' ? '当前 Tick 无事件' : '当前 Tick 无' + eventNames[filter] + '事件';
-    host.replaceChildren(el('p', 'vp-no-events', message));
+    const hint = el('p', 'vp-no-events', message);
+    const ticks = replay.eventIndex.ticksByType[filter];
+    const next = adjacentTick(ticks, tick, 1);
+    const target = next ?? adjacentTick(ticks, tick, -1);
+    if (target !== null) {
+      const button = el('button', '', '跳至' + (next !== null ? '下一' : '上一') + '事件（Tick ' + target + '）');
+      button.dataset.jumpTick = target;
+      hint.append(button);
+    }
+    host.replaceChildren(hint);
     return;
   }
   const list = el('ol', 'vp-event-list');
@@ -351,7 +361,7 @@ export function renderPanels(replay, tick, selectedId, tab, filter = 'ALL', high
   const frame = replay.frames[tick];
   if (tick !== cache.eventTick || filter !== cache.filter) {
     const events = filter === 'ALL' ? frame.events : frame.events.filter(event => event.type === filter);
-    renderEvents(cache.events, events, replay, filter);
+    renderEvents(cache.events, events, replay, filter, tick);
     cache.filter = filter;
     cache.eventTick = tick;
   }

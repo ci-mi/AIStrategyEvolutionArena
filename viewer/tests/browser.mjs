@@ -6,6 +6,7 @@ import {readFile,writeFile,mkdir,mkdtemp,readdir} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {ruleDiff} from '../src/rule_diff.js';
 import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 
@@ -142,10 +143,10 @@ async function checkTypeScale(label) {
 }
 const chooseFilter=type=>evaluate('document.querySelector("[data-event-filter='+type+']").click()');
 const mapImage=()=>evaluate(el('map')+'.toDataURL()');
-async function cellPoint(x,y) {
+async function cellPoint(x,y,w=header.rules_params.map_width,h=header.rules_params.map_height) {
     return evaluate(`(()=>{
         const b=document.getElementById('map').getBoundingClientRect();
-        const w=${header.rules_params.map_width},h=${header.rules_params.map_height};
+        const w=${w},h=${h};
         const left=Math.min(29,b.width*.11),top=Math.min(23,b.height*.11);
         const c=Math.min((b.width-left-9)/w,(b.height-top-9)/h);
         return {x:b.x+(b.width-w*c+left-9)/2+(${x}+.5)*c,
@@ -155,6 +156,47 @@ async function cellPoint(x,y) {
 async function clickPoint(point) {
     await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
     await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+}
+async function checkInspectorLayout(label) {
+    const layout = await evaluate(`(()=>{
+        const box=document.querySelector('.vp-rule-box').getBoundingClientRect();
+        const host=document.querySelector('#live-view');
+        const view=host.getBoundingClientRect();
+        return {top:box.top, bottom:box.bottom, viewTop:view.top, viewBottom:view.bottom, scroll:host.scrollTop,
+            ids:[...document.querySelectorAll('#standings .vp-id')].map(e=>[e.title,e.scrollWidth,e.clientWidth]),
+            page:[document.documentElement.scrollWidth,document.documentElement.scrollHeight]};
+    })()`);
+    assert(layout.scroll===0 && layout.top>=layout.viewTop && layout.bottom<=layout.viewBottom, label+JSON.stringify(layout));
+    assert.deepEqual(layout.page,[1280,800]);
+    console.log(label+' rule bottom '+layout.bottom+' / panel bottom '+layout.viewBottom+' CSS px');
+    assert(layout.ids.some(([id])=>id==='raider_aggro_v1'));
+    assert(layout.ids.every(([,width,space])=>width<=space),JSON.stringify(layout.ids));
+}
+async function verifyCamera(unit, point) {
+    await click('zoom-in'); assert.equal(await content('zoom-reset'),'150%');
+    await click('zoom-out'); assert.equal(await content('zoom-reset'),'100%');
+    await key('+','Equal'); await key('-','Minus'); await key('=','Equal');
+    assert.equal(await content('zoom-reset'),'150%');
+    await key('0','Digit0'); assert.equal(await content('zoom-reset'),'100%');
+    await send('Input.dispatchMouseEvent',{type:'mouseWheel',deltaX:0,deltaY:-300,...point});
+    await until(el('zoom-reset')+'.textContent==="182%"');
+    const dx = point.x>360 ? -18 : 18, dy = point.y>370 ? -16 : 16;
+    const moved = {x:point.x+dx, y:point.y+dy};
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:1,...moved});
+    assert(await evaluate(el('map')+'.classList.contains("is-dragging")'));
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...moved});
+    assert((await content('inspector')).includes('#'+unit.id));
+    await click('clear-selection');
+    await clickPoint(moved);
+    assert((await content('inspector')).includes('#'+unit.id),'panned unit hit');
+    await click('clear-selection');
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...moved});
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:1,x:moved.x+2,y:moved.y});
+    assert(!await evaluate(el('map')+'.classList.contains("is-dragging")'));
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:moved.x+2,y:moved.y});
+    assert((await content('inspector')).includes('#'+unit.id),'sub-threshold movement selects unit');
+    await click('zoom-reset'); assert.equal(await content('zoom-reset'),'100%');
 }
 async function checkReports(frame,type) {
     const report=frame.events.find(e=>e.type===type);
@@ -215,6 +257,8 @@ try {
     assert(reading.includes('矿量') && reading.includes('#'+u.id) && reading.includes('能量 '+u.energy));
     await clickPoint(coords);
     assert((await content('inspector')).includes(u.matched_rule_id));
+    await checkInspectorLayout('普通规则');
+    await verifyCamera(u,coords);
     await click('clear-selection');
     assert(!await evaluate('!!document.getElementById("clear-selection")'));
     await clickPoint(coords);
@@ -232,6 +276,7 @@ try {
     const child=birth.events.find(e=>e.type==='REPRODUCE').child_id;
     await evaluate('document.querySelector(\'#events [data-unit-id="'+child+'"]\').click()');
     assert((await content('inspector')).includes('__newborn__'));
+    await checkInspectorLayout('新生单位');
     await click('back');assert((await content('inspector')).includes('尚未出生'));
     const broadcast=frames.find(f=>f.signals.length);
     await seek(broadcast.tick);
@@ -267,6 +312,11 @@ try {
     await chooseFilter('ATTACK');
     await seek(0);
     assert(await evaluate(el('prev-event')+'.disabled'));
+    const jumpButton = 'document.querySelector("#events [data-jump-tick]")';
+    assert.equal(await evaluate(jumpButton+'.dataset.jumpTick'),String(attacks[0]));
+    await evaluate(jumpButton+'.click()');
+    assert.equal(Number(await content('tick')),attacks[0]);
+    await seek(0);
     await click('next-event');assert.equal(Number(await content('tick')),attacks[0]);
     await key(']','BracketRight');assert.equal(Number(await content('tick')),attacks[1]);
     const visibleTypes=await evaluate('[...document.querySelectorAll("#events [data-event-type]")].map(row=>row.dataset.eventType)');
@@ -274,6 +324,11 @@ try {
     await click('prev-event');assert.equal(Number(await content('tick')),attacks[0]);
     await seek(last);
     assert(await evaluate(el('next-event')+'.disabled'));
+    if (last>attacks.at(-1)) {
+        assert.equal(await evaluate(jumpButton+'.dataset.jumpTick'),String(attacks.at(-1)));
+        await evaluate(jumpButton+'.click()'); assert.equal(Number(await content('tick')),attacks.at(-1));
+        await seek(last);
+    }
     await key('[','BracketLeft');assert.equal(Number(await content('tick')),attacks.at(-1));
     await chooseFilter('ALL');
     assert(await evaluate(`(()=>{
@@ -289,7 +344,23 @@ try {
             const id=e.victim_id??e.unit_id;
             await evaluate('document.querySelector(\'#events [data-unit-id="'+id+'"]\').click()');
             assert((await content('inspector')).includes(type==='KILL'?'阵亡':'饥饿死亡'));
-            if(type==='KILL')await snap('combat.png');
+            if(type==='KILL') {
+                await snap('combat.png');
+                for (let i=0;i<3;i++) await click('zoom-in');
+                assert.equal(await content('zoom-reset'),'250%');
+                const b=await evaluate(el('map')+'.getBoundingClientRect().toJSON()');
+                const cx=b.x+(b.width+29-9)/2, cy=b.y+(b.height+23-9)/2;
+                // Push the target away from the viewport before invoking event focus.
+                const dx=e.x<header.rules_params.map_width/2 ? -b.width : b.width;
+                await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,x:cx,y:cy});
+                await send('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:1,x:cx+dx,y:cy});
+                await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:cx+dx,y:cy});
+                await evaluate('document.querySelector("#events [data-event-type=KILL]").click()');
+                await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:cx,y:cy});
+                assert((await content('hover-meta')).startsWith('('+e.x+', '+e.y+')'),'event focus at viewport center');
+                await snap('zoomed.png');
+                await click('zoom-reset');
+            }
         }
     }
     await click('insight-tab');
@@ -303,8 +374,10 @@ try {
     await evaluate(`(()=>{const dt=new DataTransfer();dt.items.add(new File(['{bad'], 'bad.jsonl'));window.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt}))})()`);
     await until(el('status')+'.classList.contains("error")');
     assert.equal(await content('tick'),at);
+    await click('zoom-in');
     await fileInput(path.join(root,examplePath));
     await until(el('status')+'.textContent.includes("sample_replay.jsonl")');
+    assert.equal(await content('zoom-reset'),'100%');
     assert.equal(await evaluate(el('timeline')+'.max'),'0');
     await evaluate(`(async()=>{const text=await (await fetch('../${realPath}')).text();const dt=new DataTransfer();dt.items.add(new File([text],'dropped.jsonl'));window.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt}))})()`);
     await until(el('status')+'.textContent.includes("dropped.jsonl")');
@@ -325,6 +398,12 @@ try {
         assert.equal(await content('seed'),'18446744073709551615');
         await key('End');assert.equal(await content('tick'),'4999');
         assert.equal(await evaluate('document.querySelectorAll("#standings tbody tr").length'),6);
+        const longFrame=JSON.parse((await readFile(path.join(evidence,'benchmark/long-1.jsonl'),'utf8')).trimEnd().split('\n').at(-2));
+        const first=longFrame.units[0];
+        await clickPoint(await cellPoint(first.x,first.y,128,16));
+        assert((await content('inspector')).includes(first.matched_rule_id));
+        await evaluate(el('live-view')+'.scrollTo({top:9999,behavior:"instant"})');
+        assert(await evaluate('document.querySelector(".vp-rule-box").getBoundingClientRect().bottom<='+el('live-view')+'.getBoundingClientRect().bottom'));
         await click('insight-tab');
         assert.equal(await evaluate('document.querySelectorAll(".vp-heat-grid > *").length'),96);
         await snap('rectangular.png');
@@ -337,6 +416,51 @@ try {
     assert(await evaluate(el('battlefield')+'.hidden'));
     assert((await content('overview')).includes('viewer_mock'));
     const change = (id,value)=>evaluate(el(id)+'.value='+JSON.stringify(value)+';'+el(id)+'.dispatchEvent(new Event("change"))');
+    assert.equal(await evaluate(el('metric')+'.options.length'),6);
+    const pickMatrix = (gen,slot)=>evaluate(`document.querySelector('[data-matrix-gen="${gen}"][data-matrix-slot="${slot}"]').click()`);
+    const selectedRow = (g,s)=>stats.generations[g].standings.find(r=>r.lineage_slot===s);
+    const linked = async (g,s) => {
+        assert.equal(await evaluate(el('generation')+'.value'),String(g));
+        for (const selector of [`#curve [data-gen="${g}"][data-slot="${s}"][aria-pressed=true]`,
+            `#audit-rows [data-slot="${s}"][aria-selected=true]`,
+            `#evo-matrix [data-matrix-gen="${g}"][data-matrix-slot="${s}"][aria-pressed=true]`])
+            assert(await evaluate('!!document.querySelector('+JSON.stringify(selector)+')'),selector);
+        assert.equal(await content('rationale'),selectedRow(g,s).rationale);
+    };
+    const download = async (id,name) => {
+        await click(id);
+        assert((await content('status')).includes(name));
+        for (let i=0;i<100;i++) {
+            try {return await readFile(path.join(run,name),'utf8');}
+            catch(err) {if(err.code!=='ENOENT')throw err; await sleep(30);}
+        }
+        throw Error('下载未完成 '+name);
+    };
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:run},null);
+    for (const [metric,label] of [['win_rate','胜率'],['avg_score','平均分'],['total_kills','总击杀'],
+        ['total_harvested','总采集量'],['avg_alive_units','平均存活单位'],['avg_lifespan_ticks','平均寿命']]) {
+        await change('metric',metric);
+        const value=selectedRow(0,0)[metric];
+        const cell=await evaluate('document.querySelector(\'#evo-matrix [data-matrix-gen="0"][data-matrix-slot="0"] strong\').textContent');
+        assert(Math.abs(parseFloat(cell)-(metric==='win_rate'?100*value:value))<.051);
+        const title=await evaluate('document.querySelector(\'#curve [data-gen="0"][data-slot="0"] title\').textContent');
+        assert(title.endsWith(label+' '+cell),title);
+    }
+    await pickMatrix(2,2); await linked(2,2);
+    await change('compare-target','0:0');
+    const before=selectedRow(0,0), after=selectedRow(2,2);
+    const strategyFile=r=>readFile(path.join(run,r.strategy_path),'utf8').then(JSON.parse);
+    const expected=ruleDiff(await strategyFile(before), await strategyFile(after));
+    await until(el('diff-summary')+'.textContent.includes("修改 /")');
+    assert((await content('diff-summary')).includes(before.strategy_id+' → '+after.strategy_id));
+    assert.equal(await evaluate('document.querySelectorAll("#rule-details article").length'),
+        expected.added.length+expected.removed.length+expected.modified.length);
+    assert((await content('rule-details')).includes((expected.added[0]??expected.removed[0]??expected.modified[0]).id));
+    assert.deepEqual(JSON.parse(await download('export-strategy',after.strategy_id+'.json')),await strategyFile(after));
+    const md=await download('export-report',stats.run_id+'_report.md');
+    assert(md.includes('最终冠军') && md.includes(after.strategy_id) && md.includes('各代排行'));
+    await pickMatrix(0,0); assert.equal(await evaluate(el('compare-target')+'.value'),'auto');
+    await change('metric','win_rate');
     const nodes = () => evaluate('document.querySelectorAll("#curve [role=button]").length');
     assert.equal(await nodes(),9);
     await evaluate('document.querySelector("#legend button").click()');
@@ -347,6 +471,7 @@ try {
     assert.notEqual(await evaluate('document.querySelector("#curve polyline").getAttribute("points")'),curveBefore);
     await evaluate('document.querySelectorAll("#curve [role=button]")[2].dispatchEvent(new MouseEvent("click"))');
     assert.equal(await evaluate(el('generation')+'.value'),'2');
+    await linked(2,0);
     await change('generation','1');
     const index=stats.generations[1].standings.findIndex(r=>r.origin==='llm');
     assert(index>=0);
@@ -354,6 +479,8 @@ try {
     await until(el('rule-details')+'.textContent.includes("weight")');
     assert.equal(await content('rationale'),stats.generations[1].standings[index].rationale);
     assert((await content('ancestry')).includes(stats.generations[1].standings[index].parent_ids[0]));
+    await linked(1,stats.generations[1].standings[index].lineage_slot);
+    assert(await evaluate('document.documentElement.scrollWidth<=1280 && document.documentElement.scrollHeight<=800'));
     await checkTypeScale('Desktop evolution');
     await snap('evolution.png');
     await metrics(390,844,2);
@@ -373,6 +500,9 @@ try {
     await until(el('rule-details')+'.textContent.includes("已保留概要")');
     assert((await content('diff-summary')).includes('修改'));
     assert.equal((await fetch(new URL(missingStrategy,url))).status,404);
+    await change('compare-target','0:0');
+    await until(el('rule-details')+'.textContent.includes("跨策略明细对比需要配套策略文件")');
+    assert(await evaluate(el('export-strategy')+'.disabled'));
     missingStrategy=null;
     await click('sample-stats');
     await until(el('overview')+'.textContent.includes("sample_offline_run")');
@@ -386,6 +516,10 @@ try {
     await evaluate(`(async()=>{const dt=new DataTransfer();dt.items.add(new File([await (await fetch('../fixture/generation_stats.json')).text()], 'local.json'));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt}))})()`);
     await until(el('status')+'.textContent.includes("local.json")');
     await change('generation','2');
+    await change('compare-target','0:1');
+    assert((await content('rule-details')).includes('跨策略明细对比需要配套策略文件'));
+    assert(await evaluate(el('export-strategy')+'.disabled'));
+    await click('export-report'); assert((await content('status')).includes('_report.md'));
     await click('watch');
     assert((await content('status')).includes(stats.generations[2].representative_replay));
     assert.deepEqual(errors,[],'analysis console and runtime');

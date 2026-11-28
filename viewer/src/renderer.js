@@ -1,5 +1,7 @@
 import { getFactionStyle, drawFactionShape } from './factions.js';
 
+import {home, clamp} from './camera.js';
+
 const BACKGROUND = '#090C11';
 const INK = '#070A10';
 const TAU = Math.PI * 2;
@@ -105,27 +107,32 @@ function drawRegeneration(ctx, tiles, cell) {
   ctx.stroke();
 }
 
-function drawAxes(ctx, board) {
-  const { cell, width, height, rows, columns } = board;
+function drawAxes(ctx, board, clip) {
+  const {cell, rows, columns} = board;
+  const {x: left, y: top, width, height} = clip;
   const stride = Math.max(1, 2 ** Math.ceil(Math.log2(35 / cell)));
   ctx.font = '12px Consolas, monospace';
   ctx.fillStyle = '#8FA0B8';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'bottom';
   for (let x = 0; x < columns; x += stride) {
-    ctx.fillText(String(x).padStart(2, '0'), (x + 0.5) * cell, -5);
+    const cx = board.x + (x + .5) * cell;
+    if (cx >= left + 7 && cx <= left + width - 10)
+      ctx.fillText(String(x).padStart(2, '0'), cx, top - 5);
   }
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   for (let y = 0; y < rows; y += stride) {
-    ctx.fillText(String(y).padStart(2, '0'), -6, (y + 0.5) * cell);
+    const cy = board.y + (y + .5) * cell;
+    if (cy >= top + 6 && cy <= top + height - 6)
+      ctx.fillText(String(y).padStart(2, '0'), left - 6, cy);
   }
   ctx.lineWidth = 1;
   ctx.strokeStyle = '#334155';
-  ctx.strokeRect(0, 0, width, height);
+  ctx.strokeRect(left, top, width, height);
   ctx.strokeStyle = '#64748B';
   ctx.lineWidth = 1.6;
-  brackets(ctx, -1, -1, width + 2, height + 2, Math.min(cell, 8));
+  brackets(ctx, left - 1, top - 1, width + 2, height + 2, Math.min(cell, 8));
 }
 
 function drawRanges(ctx, unit, cell, rules) {
@@ -247,7 +254,7 @@ function actionMark(ctx, action, x, y, r) {
 function drawUnit(ctx, unit, cell, maxEnergy, highlightedFaction) {
   const x = (unit.x + 0.5) * cell;
   const y = (unit.y + 0.42) * cell;
-  const r = cell * 0.39;
+  const r = cell < 8 ? Math.max(cell * .42, 3.2) : cell * .39;
   const style = getFactionStyle(unit.faction);
   if (highlightedFaction != null) {
     if (highlightedFaction === unit.faction) {
@@ -263,6 +270,12 @@ function drawUnit(ctx, unit, cell, maxEnergy, highlightedFaction) {
     }
   }
 
+  if (cell < 8) {
+    ctx.beginPath();
+    ring(ctx, x, y, r + 1.4);
+    ctx.fillStyle = style.soft;
+    ctx.fill();
+  }
   ctx.beginPath();
   drawFactionShape(ctx, style.shape, x, y, r);
   ctx.fillStyle = style.fill;
@@ -270,13 +283,15 @@ function drawUnit(ctx, unit, cell, maxEnergy, highlightedFaction) {
   ctx.strokeStyle = INK;
   ctx.lineWidth = Math.min(2.2, Math.max(1, cell * 0.11));
   ctx.stroke();
-  if (cell >= 8) {
-    ctx.beginPath();
-    drawFactionShape(ctx, style.shape, x, y, r * 0.84);
-    ctx.strokeStyle = style.ink;
-    ctx.lineWidth = Math.min(1, r * 0.1);
-    ctx.stroke();
+  if (cell < 8) {
+    ctx.globalAlpha = 1;
+    return;
   }
+  ctx.beginPath();
+  drawFactionShape(ctx, style.shape, x, y, r * 0.84);
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.min(1, r * 0.1);
+  ctx.stroke();
   ctx.fillStyle = style.symbol;
   ctx.strokeStyle = style.symbol;
   ctx.lineWidth = Math.min(2, r * 0.22);
@@ -394,13 +409,17 @@ function intersects(a, b) {
     a.y < b.y + b.h + 2 && b.y < a.y + a.h + 2;
 }
 
-function drawCallouts(ctx, events, board) {
-  const { cell, width, height } = board;
+function drawCallouts(ctx, events, board, clip) {
+  const {cell} = board;
+  const {width, height} = clip;
+  const left = clip.x - board.x, top = clip.y - board.y;
   if (cell < 12 || !events.length) return;
   const selected = [];
   for (const type of calloutPriority) {
     for (const event of events) {
       if (type !== event.type || selected.some(other => other.x === event.x && other.y === event.y)) continue;
+      const x = (event.x + .5) * cell, y = (event.y + .5) * cell;
+      if (x < left || x >= left + width || y < top || y >= top + height) continue;
       selected.push(event);
       if (selected.length === 3) break;
     }
@@ -421,13 +440,13 @@ function drawCallouts(ctx, events, board) {
     const h = 18;
     const anchorX = (event.x + 0.5) * cell;
     const anchorY = (event.y + 0.5) * cell;
-    const x = Math.max(2, Math.min(width - w - 2, anchorX - w / 2));
+    const x = Math.max(left + 2, Math.min(left + width - w - 2, anchorX - w / 2));
     const clearance = cell * 0.58 + 2;
     let tag = null;
     for (let offset = 0; offset < height && !tag; offset += h + 3) {
       for (const y of [anchorY - clearance - h - offset, anchorY + clearance + offset]) {
         const candidate = { x, y, w, h };
-        if (y >= 2 && y + h <= height - 2 && !obstacles.some(rect => intersects(rect, candidate))) {
+        if (y >= top + 2 && y + h <= top + height - 2 && !obstacles.some(rect => intersects(rect, candidate))) {
           tag = candidate;
           break;
         }
@@ -487,6 +506,7 @@ export class ArenaRenderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.board = null;
+    this.camera = home();
     this.motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
     this.occupied = new Map();
   }
@@ -514,20 +534,29 @@ export class ArenaRenderer {
     const rows = rules.map_height;
     const padX = Math.min(29, width * 0.11);
     const padY = Math.min(23, height * 0.11);
-    const cell = Math.min((width - padX - 9) / columns, (height - padY - 9) / rows);
-    if (cell <= 0 || !frame) return;
-    const board = {
-      x: padX + (width - padX - 9 - columns * cell) / 2,
-      y: padY + (height - padY - 9 - rows * cell) / 2,
-      width: columns * cell, height: rows * cell, columns, rows, cell,
+    const baseCell = Math.min((width - padX - 9) / columns, (height - padY - 9) / rows);
+    if (baseCell <= 0 || !frame) return;
+    const base = {
+      x: padX + (width - padX - 9 - columns * baseCell) / 2,
+      y: padY + (height - padY - 9 - rows * baseCell) / 2,
+      width: columns * baseCell, height: rows * baseCell, columns, rows, cell:baseCell,
     };
+    this.baseBoard = base;
+    this.viewport = {x:padX, y:padY, width:width-padX-9, height:height-padY-9};
+    this.camera = clamp(this.camera, this.viewport, base);
+    const {scale, panX, panY} = this.camera;
+    const board = {...base, x:base.x + panX, y:base.y + panY,
+      cell:base.cell * scale, width:base.width * scale, height:base.height * scale};
+    const {cell} = board;
     this.board = board;
-    ctx.save();
-    ctx.translate(board.x, board.y);
+    const left = Math.max(board.x, padX), top = Math.max(board.y, padY);
+    this.clip = {x:left, y:top, width:Math.min(width-9, board.x+board.width)-left,
+      height:Math.min(height-9, board.y+board.height)-top};
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, board.width, board.height);
+    ctx.rect(left, top, this.clip.width, this.clip.height);
     ctx.clip();
+    ctx.translate(board.x, board.y);
     drawGrid(ctx, board, frame.resources, rules.max_cell_resource);
     if (layers.regen !== false) drawRegeneration(ctx, header.initial_regen_tiles, cell);
     const selected = frame.units.find(unit => unit.id === selectedId);
@@ -556,18 +585,20 @@ export class ArenaRenderer {
       brackets(ctx, x + inset, y + inset, cell - 2 * inset, cell - 2 * inset, cell * 0.28);
     }
     drawFocus(ctx, board, viewState, phase);
-    if (layers.events !== false) drawCallouts(ctx, frame.events, board);
+    if (layers.events !== false) drawCallouts(ctx, frame.events, board, this.clip);
     ctx.restore();
-    drawAxes(ctx, board);
-    ctx.restore();
+    drawAxes(ctx, board, this.clip);
   }
 
   cellAt(clientX, clientY) {
     const board = this.board;
     if (!board) return null;
     const bounds = this.canvas.getBoundingClientRect();
-    const x = Math.floor((clientX - bounds.left - board.x) / board.cell);
-    const y = Math.floor((clientY - bounds.top - board.y) / board.cell);
+    const px = clientX - bounds.left, py = clientY - bounds.top;
+    const clip = this.clip;
+    if (px < clip.x || px >= clip.x + clip.width || py < clip.y || py >= clip.y + clip.height) return null;
+    const x = Math.floor((px - board.x) / board.cell);
+    const y = Math.floor((py - board.y) / board.cell);
     if (x < 0 || y < 0 || x >= board.columns || y >= board.rows) return null;
     return { x, y };
   }

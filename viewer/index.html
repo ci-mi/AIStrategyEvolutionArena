@@ -35,7 +35,11 @@
 <div class="sourcebar"><span id="status" role="status">等待加载回放</span><span class="seed">Seed <b id="seed">—</b></span></div>
 <main id="battlefield">
   <section class="battle panel" aria-labelledby="field-heading">
-    <div class="section-head"><h2 id="field-heading"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战术地图</h2><div class="field-meta"><span id="hover-meta"></span><span id="dimensions">—</span><span id="population">存活 —</span></div></div>
+    <div class="section-head"><h2 id="field-heading"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战术地图</h2><div class="camera-controls" role="group" aria-label="地图视角">
+      <button id="zoom-out" title="缩小（-）" aria-label="缩小" disabled><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <button id="zoom-reset" title="复位（0）" aria-label="复位视角" disabled>100%</button>
+      <button id="zoom-in" title="放大（+）" aria-label="放大" disabled><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10 M8 3v10"/></svg></button>
+    </div><div class="field-meta"><span id="hover-meta"></span><span id="dimensions">—</span><span id="population">存活 —</span></div></div>
     <div class="stage">
       <div class="plot"><div id="broadcast-overlay" class="broadcast-overlay" aria-live="polite" hidden></div><canvas id="map" aria-label="战术地图，点击单位以追踪">浏览器需要支持 Canvas 2D。</canvas><div id="empty">选择或拖入 JSONL 回放文件</div></div>
       <aside class="map-key" aria-label="地图图例与图层">
@@ -76,11 +80,12 @@
   <p id="stats-empty">打开 generation_stats.json 或载入示例统计以查看演化结果。</p>
   <div id="stats-content" hidden>
     <div id="overview" class="panel"></div>
-    <section class="panel evo-section"><header><h2>谱系表现</h2><label>指标 <select id="metric"><option value="win_rate">胜率 (%)</option><option value="avg_score">平均分</option></select></label></header>
+    <section class="panel evo-section"><header><h2>谱系表现</h2><label>指标 <select id="metric"><option value="win_rate">胜率 (%)</option><option value="avg_score">平均分</option><option value="total_kills">总击杀</option><option value="total_harvested">总采集量</option><option value="avg_alive_units">平均存活单位</option><option value="avg_lifespan_ticks">平均寿命 (Tick)</option></select></label></header>
       <div id="legend"></div><svg id="curve" viewBox="0 0 900 200" role="group" aria-label="各代谱系表现"></svg></section>
+    <section class="panel evo-section" id="evo-matrix"><header><h2>代际表现矩阵</h2></header><div class="matrix-scroll"><table aria-label="各代谱系指标"><thead></thead><tbody></tbody></table></div></section>
     <section class="panel evo-section"><header><h2>排行与变异审计</h2><label>代数 <select id="generation"></select></label><button id="watch"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-play"></use></svg>观看本代回放</button></header>
       <div class="evo-table"><table><thead><tr><th>名次</th><th>策略 / 谱系</th><th>来源</th><th>胜率</th><th>平均分</th><th>变异结果 / 尝试次数</th><th>拦截原因</th></tr></thead><tbody id="audit-rows"></tbody></table></div></section>
-    <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2></header><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
+    <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2><label>对比基准 <select id="compare-target"></select></label><button id="export-strategy" disabled>导出策略 JSON</button><button id="export-report">导出分析报告</button></header><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
   </div>
 </section>
 <div id="drop-hint" hidden>松开以加载回放或演化统计</div>

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getFactionStyle, drawFactionShape } from '../src/factions.js';
+import {home, clamp, zoomAt, focusCell} from '../src/camera.js';
 import { ArenaRenderer } from '../src/renderer.js';
 
 function canvasHarness() {
@@ -167,4 +168,41 @@ test('微标牌按优先级去重，三枚拥挤边缘标签全部留在棋盘�
   labels.length = 0;
   renderer.draw(match, 0, null, { events: false });
   assert.ok(labels.every(tag => /^\d+$/.test(tag.value)));
+});
+
+test('指针锚点守恒，极限倍率与拖动边界，离屏定位与复位', () => {
+  const viewport = {x:29, y:23, width:480, height:320};
+  const base = {x:109, y:23, width:320, height:320, cell:10};
+  const scaled = zoomAt(home(), 2.5, 200, 130, viewport, base);
+  for (const [origin, pan, pixel] of [[base.x,scaled.panX,200],[base.y,scaled.panY,130]])
+    assert.equal((pixel-origin-pan) / (scaled.scale*base.cell), (pixel-origin) / base.cell);
+  const edge = clamp({scale:20, panX:99999, panY:-99999}, viewport, base);
+  assert.equal(edge.scale,6);
+  assert.equal(base.x+edge.panX, viewport.x+viewport.width/2);
+  assert.equal(base.y+edge.panY+base.height*6, viewport.y+viewport.height/2);
+  const focused = focusCell(edge, 31, 0, viewport, base);
+  assert.equal(base.x+focused.panX+31.5*60, viewport.x+viewport.width/2);
+  assert.equal(base.y+focused.panY+.5*60, viewport.y+viewport.height/2);
+  assert.deepEqual(focusCell(focused,31,0,viewport,base),focused);
+  assert.deepEqual(zoomAt(focused,.1,0,0,viewport,base),home());
+});
+
+test('小格显示阵营外晕，放大平移后恢复能量条并排除标尺上的格子', () => {
+  const {renderer, bounds, fills} = canvasHarness();
+  const match = replay([frame(0,[unit(51,64,8)])],128,16);
+  renderer.draw(match,0,null);
+  const halo = fills.find(f => f.color === getFactionStyle(4).soft);
+  assert(halo.path.some(p => p[0] === 'A' && p[3] > 3.2));
+  assert(!fills.some(f => f.color === '#F5B942' && f.rect));
+  const {baseBoard:base,viewport} = renderer;
+  renderer.camera = zoomAt(home(),3,base.x+64*base.cell,base.y+8*base.cell,viewport,base);
+  renderer.camera.panX -= 32;
+  renderer.camera.panY += 17;
+  renderer.draw(match,0,null);
+  const b = renderer.board;
+  const x = bounds.left+b.x+64.5*b.cell, y = bounds.top+b.y+8.5*b.cell;
+  assert.deepEqual(renderer.cellAt(x,y),{x:64,y:8});
+  assert.equal(renderer.hitTest(x,y),51);
+  assert.equal(renderer.cellAt(bounds.left+viewport.x-1,y),null);
+  assert(fills.some(f => f.color === '#F5B942' && f.rect));
 });

@@ -2,6 +2,7 @@ import {optionalArtifacts,hasDirectoryIndex} from './optional_artifacts.js';
 import {parseStats} from './stats_parser.js';
 import {evolutionView} from './evolution_view.js';
 import {parseReplay} from './parser.js';
+import {home, clamp, zoomAt, focusCell} from './camera.js';
 import {ArenaRenderer} from './renderer.js';
 import {renderAnnouncements} from './announcer.js';
 import {adjacentTick, timelinePainter} from './timeline.js';
@@ -212,6 +213,9 @@ async function load(read, kind='replay', autoplay=false) {
         const contract=await schema();
         if (version!==loadVersion) return;
         const parsed=parseReplay(text,contract);
+        stopFocus();
+        renderer.camera=home();
+        updateZoomControls();
         replay=parsed;
         canvas.parentElement.classList.toggle('has-reports',replay.eventIndex.ticksByType.ALL.length>0 || replay.eventIndex.milestones.size>0);
         tick=0;
@@ -278,13 +282,91 @@ $('live-tab').onclick=()=>selectTab('live');
 $('insight-tab').onclick=()=>selectTab('insights');
 $('prev-event').onclick=()=>jumpEvent(-1);
 $('next-event').onclick=()=>jumpEvent(1);
+let drag = null, suppressClick = false, focusRequest = 0;
+
+function updateZoomControls() {
+    const {scale} = renderer.camera;
+    $('zoom-reset').textContent = Math.round(scale * 100) + '%';
+    $('zoom-reset').disabled = $('zoom-out').disabled = scale <= 1;
+    $('zoom-in').disabled = scale >= 6;
+    canvas.classList.toggle('is-zoomed', scale > 1);
+}
+function stopFocus() { cancelAnimationFrame(focusRequest); }
+function setZoom(scale, x, y) {
+    if (!renderer.board) return;
+    stopFocus();
+    const v = renderer.viewport;
+    renderer.camera = zoomAt(renderer.camera, scale, x ?? v.x + v.width / 2,
+        y ?? v.y + v.height / 2, v, renderer.baseBoard);
+    updateZoomControls();
+    hoverCell = null;
+    updateHoverMeta();
+    paint();
+}
+function focusEvent(point) {
+    stopFocus();
+    const from = renderer.camera;
+    if (!renderer.board || from.scale <= 1) return;
+    const target = focusCell(from, point.x, point.y, renderer.viewport, renderer.baseBoard);
+    if (target === from) return;
+    const start = performance.now();
+    function move(now) {
+        const t = renderer.motion?.matches ? 1 : Math.min(1, (now - start) / 180);
+        const mix = 1 - (1 - t) ** 3;
+        renderer.camera = {...from, panX:from.panX+(target.panX-from.panX)*mix,
+            panY:from.panY+(target.panY-from.panY)*mix};
+        paint();
+        if (t < 1) focusRequest = requestAnimationFrame(move);
+    }
+    move(start);
+}
+$('zoom-in').onclick = () => setZoom(renderer.camera.scale + .5);
+$('zoom-out').onclick = () => setZoom(renderer.camera.scale - .5);
+$('zoom-reset').onclick = () => setZoom(1);
+canvas.addEventListener('wheel', e => {
+    if (!renderer.board) return;
+    e.preventDefault();
+    const bounds = canvas.getBoundingClientRect();
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bounds.height : 1);
+    setZoom(renderer.camera.scale * Math.exp(-pixels * .002), e.clientX-bounds.left, e.clientY-bounds.top);
+    hoverCell = renderer.cellAt(e.clientX,e.clientY);
+    updateHoverMeta();
+    paint();
+}, {passive:false});
+canvas.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    suppressClick = false;
+    if (renderer.camera.scale <= 1) return;
+    stopFocus();
+    drag = {id:e.pointerId, x:e.clientX, y:e.clientY, camera:renderer.camera};
+    canvas.setPointerCapture(e.pointerId);
+});
+function endDrag(e) {
+    if (drag?.id !== e.pointerId) return;
+    drag = null;
+    canvas.classList.remove('is-dragging');
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('lostpointercapture', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
 canvas.onclick=e=>{
+    if (suppressClick) {suppressClick = false; return;}
     if (renderer.cellAt(e.clientX,e.clientY)) {
         highlightedEvent=null;
         selectUnit(renderer.hitTest(e.clientX,e.clientY));
     }
 };
 canvas.addEventListener('pointermove', e=>{
+    if (drag?.id === e.pointerId) {
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (Math.hypot(dx, dy) > 4 || suppressClick) {
+            suppressClick = true;
+            canvas.classList.add('is-dragging');
+            renderer.camera = clamp({...drag.camera, panX:drag.camera.panX+dx, panY:drag.camera.panY+dy},
+                renderer.viewport, renderer.baseBoard);
+            paint();
+        }
+    }
     const cell=renderer.cellAt(e.clientX,e.clientY);
     if (cell?.x===hoverCell?.x && cell?.y===hoverCell?.y) return;
     hoverCell=cell;
@@ -345,7 +427,9 @@ document.addEventListener('click',e=>{
         return;
     }
     const eventRow=e.target.closest('[data-event-x]');
-    if (eventRow) {highlightedEvent=eventLocation(eventRow);paint();}
+    if (eventRow) {highlightedEvent=eventLocation(eventRow);focusEvent(highlightedEvent);paint();}
+    const jump = e.target.closest('[data-jump-tick]');
+    if (jump) seek(Number(jump.dataset.jumpTick));
     const unit=e.target.closest('[data-unit-id]');
     if (unit) selectUnit(Number(unit.dataset.unitId));
     const rate=e.target.closest('[data-speed]');
@@ -361,7 +445,13 @@ for (const box of document.querySelectorAll('[data-layer]')) box.onchange=()=>{
     paint();
 };
 document.addEventListener('keydown',e=>{
-    if (mode!=='replay' || !replay || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (mode!=='replay' || !replay || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (['+', '=', '-', '0'].includes(e.key)) {
+        e.preventDefault();
+        setZoom(e.key === '0' ? 1 : renderer.camera.scale + (e.key === '-' ? -.5 : .5));
+        return;
+    }
+    if (e.shiftKey) return;
     if (e.code==='Space') {
         if (e.target.matches('button:not([data-speed]):not([data-transport]), input[type=checkbox]')) return;
         e.preventDefault();
