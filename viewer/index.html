@@ -81,6 +81,15 @@
   <p id="stats-empty">打开 generation_stats.json 或载入示例统计以查看演化结果。</p>
   <div id="stats-content" hidden>
     <div id="overview" class="panel"></div>
+    <section id="benchmark-section" class="panel evo-section" hidden>
+      <header><h2>固定基准评测</h2><label>胜率曲线 <select id="benchmark-series"><option value="primary_metrics">主基准</option><option value="vs_baselines_duel">1v1 总汇</option><option value="vs_hall_of_fame">名人堂</option></select></label></header>
+      <p id="benchmark-caption"></p>
+      <svg id="benchmark-curve" role="group" aria-label="各代独胜率和 Wilson 95% 置信区间"></svg>
+      <p id="benchmark-alert" hidden></p>
+      <div class="evo-table"><table><caption id="benchmark-detail"></caption>
+        <thead><tr><th>赛制</th><th>对手</th><th>胜 / 平 / 负</th><th>独胜率</th><th>95% CI</th><th>均分</th><th>结果来源</th></tr></thead>
+        <tbody id="benchmark-rows"></tbody></table></div>
+    </section>
     <section class="panel evo-section"><header><h2>谱系表现</h2><label>指标 <select id="metric"><option value="win_rate">胜率 (%)</option><option value="avg_score">平均分</option><option value="total_kills">总击杀</option><option value="total_harvested">总采集量</option><option value="avg_alive_units">平均存活单位</option><option value="avg_lifespan_ticks">平均寿命 (Tick)</option></select></label></header>
       <div id="legend"></div><svg id="curve" viewBox="0 0 900 200" role="group" aria-label="各代谱系表现"></svg></section>
     <section class="panel evo-section" id="evo-matrix"><header><h2>代际表现矩阵</h2></header><div class="matrix-scroll"><table aria-label="各代谱系指标"><thead></thead><tbody></tbody></table></div></section>
@@ -128,7 +137,8 @@
         <fieldset class="studio-strategies"><legend>初始策略 <span>选择 2 至 12 个</span></legend><div class="studio-choices"></div></fieldset>
         <div class="studio-fields evo-fields">
           <label class="studio-field">代数<input name="generations" type="number" value="5" min="1" max="100" required></label>
-          <label class="studio-field">每代种子数<input name="seeds_per_generation" type="number" value="3" min="1" max="50" required></label>
+          <label class="studio-field">每代种子数<input name="seeds_per_generation" type="number" value="3" min="1" max="200" required></label>
+          <label class="studio-field">每组基准种子数（0 关闭）<input name="bench_seeds" type="number" value="0" min="0" max="200" required></label>
           <label class="studio-field">精英数<input name="elite_count" type="number" value="1" min="1" max="12" required></label>
           <label class="studio-field">演化种子<input name="evolution_seed" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" value="2026" required></label>
           <label class="studio-field">单局最大步数<input name="max_ticks" type="number" value="150" min="10" max="5000" required></label>

@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFile,writeFile,mkdir,mkdtemp,readdir,copyFile} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,mkdtemp,readdir,copyFile,rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {ruleDiff} from '../src/rule_diff.js';
 import {once} from 'node:events';
@@ -22,28 +23,11 @@ const browser=process.env.VIEWER_BROWSER || [
     '/usr/bin/chromium','/usr/bin/google-chrome'
 ].find(existsSync);
 assert(browser,'Set VIEWER_BROWSER to a Chromium executable');
-await mkdir(evidence,{recursive:true});
-const run=await mkdtemp(path.join(evidence,'analysis-'));
 const python=path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python');
 const screenshotNames=[];
-const fixture=spawnSync(python,['-B','-c',[
-    'import sys, threading',
-    'from evolver.mock_server import server',
-    'from evolver.cli import main',
-    'with server() as mock:',
-    '    thread = threading.Thread(target=mock.serve_forever, daemon=True)',
-    '    thread.start()',
-    '    try:',
-    '        code = main(["--mutator","hybrid","--llm-base-url",f"http://127.0.0.1:{mock.server_port}/v1","--llm-model","browser-mock","--out-dir",sys.argv[1],"--generations","3","--seeds-per-gen","2","--rules-param","max_ticks=25","--run-id","viewer_mock"])',
-    '    finally:',
-    '        mock.shutdown()',
-    '    sys.exit(code)'
-].join('\n'),run],{cwd:root,encoding:'utf8',env:{...process.env,LLM_API_KEY:'',LLM_MAX_TOTAL_TOKENS:'100000',PYTHONIOENCODING:'utf-8'}});
-assert.equal(fixture.status,0,fixture.stderr);
-const stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
 const sampleStats='contracts/examples/sample_generation_stats.json';
 const staticApiRequests=[];
-let missing=false, missingStrategy=null;
+let missing=false, missingStrategy=null, missingBenchmark=false, corruptBenchmark=false, benchmarkRequests=0;
 const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
     if (pathname.startsWith('/api/')) staticApiRequests.push(pathname);
@@ -53,7 +37,8 @@ const server=createServer(async(req,res)=>{
         (['/','/contracts/examples/','/engine/','/engine/build/','/engine/build/reproducibility/'].includes(pathname) ||
          /^\/fixture\/(?:replays\/|gen_\d+\/(?:strategies\/)?)?$/.test(pathname))) {
         const entries=await readdir(directory,{withFileTypes:true});
-        const names=entries.filter(f=>pathname+f.name!==missingStrategy && !(missing && pathname+f.name==='/'+realPath))
+        const names=entries.filter(f=>pathname+f.name!==missingStrategy &&
+            !(missingBenchmark && pathname+f.name==='/fixture/benchmark.json') && !(missing && pathname+f.name==='/'+realPath))
             .map(f=>encodeURIComponent(f.name)+(f.isDirectory()?'/':''));
         res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end('<title>Directory listing for '+pathname+
             '</title>'+names.map(n=>'<a href="'+n+'">'+n+'</a>').join(''));
@@ -61,8 +46,13 @@ const server=createServer(async(req,res)=>{
     }
     const name=pathname==='/viewer/' ? 'viewer/index.html' : pathname.slice(1);
     const permitted=/^viewer\/(?:index\.html|[\w-]+\.css|src\/[\w-]+\.js)$/.test(name)
-        || [realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json'].includes(name)
-        || /^fixture\/(?:generation_stats\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
+        || [realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
+        || /^fixture\/(?:(?:generation_stats|benchmark)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
+    if (name==='fixture/benchmark.json') {
+        benchmarkRequests++;
+        if (missingBenchmark) {res.writeHead(404).end();return;}
+        if (corruptBenchmark) {res.writeHead(200,{'Content-Type':'application/json'}).end('{}');return;}
+    }
     if (!permitted || pathname===missingStrategy || (missing && name===realPath)) {res.writeHead(404).end();return;}
     try {
         const data=await readFile(name.startsWith('fixture/') ? path.join(run,name.slice(8)) : path.join(root,name));
@@ -70,18 +60,12 @@ const server=createServer(async(req,res)=>{
         res.writeHead(200,{'Link':'<./>; rel="index"','Content-Type':(types[path.extname(name)]||'text/plain')+'; charset=utf-8','Cache-Control':'no-store'}).end(data);
     } catch {res.writeHead(404).end();}
 });
-server.listen(0,'127.0.0.1');
-await once(server,'listening');
-const url='http://127.0.0.1:'+server.address().port+'/viewer/';
-// The test owns this isolated browser profile under the ignored build directory.
-const proc=spawn(browser,['--headless','--disable-background-networking','--no-first-run','--no-default-browser-check',
-    '--remote-debugging-pipe','--user-data-dir='+path.join(run,'test-profile'),'about:blank'],
-    {stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
+let proc;
 const errors=[], pending=new Map();
 const studioResponses=[];
 let studioProcess, studioOrigin;
 let session, serial=0, buffer=Buffer.alloc(0);
-proc.stdio[4].on('data',chunk=>{
+function receiveBrowserData(chunk) {
     buffer=Buffer.concat([buffer,chunk]);
     let end;
     while ((end=buffer.indexOf(0))>=0) {
@@ -96,7 +80,7 @@ proc.stdio[4].on('data',chunk=>{
         if (m.method==='Runtime.consoleAPICalled' && m.params.type==='error') errors.push(JSON.stringify(m.params.args));
         if (m.method==='Log.entryAdded' && m.params.entry.level==='error') errors.push({url:m.params.entry.url,message:m.params.entry.text});
     }
-});
+}
 function send(method,params={},sessionId=session) {
     const id=++serial;
     return new Promise((resolve,reject)=>{
@@ -246,7 +230,7 @@ async function checkStudioLayout(label) {
     await metrics(1280,800,1);
 }
 
-async function checkStaticStudio() {
+async function checkStaticStudio(url) {
     await send('Page.navigate',{url});
     await until(el('status')+'?.textContent.includes("帧")');
     assert.equal(await evaluate(el('studio-mode')+'.getAttribute("aria-pressed")'),'false');
@@ -313,13 +297,9 @@ async function stopOwnedProcess(child) {
 }
 
 async function publishScreenshots() {
-    // Publish only after all assertions pass. Keep the previous evidence with this test run.
-    const previous=path.join(run,'previous-screenshots');
-    await mkdir(previous);
+    await mkdir(evidence,{recursive:true});
     for (const name of screenshotNames) {
-        const destination=path.join(evidence,name);
-        if (existsSync(destination)) await copyFile(destination,path.join(previous,name));
-        await copyFile(path.join(run,name),destination);
+        await copyFile(path.join(run,name),path.join(evidence,name));
     }
 }
 
@@ -341,7 +321,7 @@ async function checkLiveStudio() {
     }
     assert(await evaluate(field('match','auto_watch')+'.checked'));
     assert.equal(await evaluate(field('match','max_ticks')+'.value'),'200');
-    for (const [name,value] of [['generations','5'],['seeds_per_generation','3'],['elite_count','1'],['max_ticks','150']]) {
+    for (const [name,value] of [['generations','5'],['seeds_per_generation','3'],['bench_seeds','0'],['elite_count','1'],['max_ticks','150']]) {
         assert.equal(await evaluate(field('evo',name)+'.value'),value);
     }
     assert.equal(await evaluate(field('match','map_preset')+'.value'),'32x32');
@@ -365,6 +345,7 @@ async function checkLiveStudio() {
     await setField('evo','run_id',runId);
     await setField('evo','generations',2);
     await setField('evo','seeds_per_generation',1);
+    await setField('evo','bench_seeds',4);
     await setField('evo','evolution_seed',2026);
     await setField('evo','max_ticks',25);
     await click('run-evolution');
@@ -376,6 +357,7 @@ async function checkLiveStudio() {
     await snap('studio.png');
     await click('studio-analyze');
     await until(el('stats-mode')+'.getAttribute("aria-pressed")==="true" && '+el('overview')+'.textContent.includes("browser_random")');
+    await until(el('overview')+'.textContent.includes("基准最佳")');
     const statsPath='/studio-runs/'+runId+'/generation_stats.json';
     assert(studioResponses.some(r=>r.path===statsPath && r.status===200));
     const output=path.join(runsDir,runId);
@@ -420,13 +402,54 @@ async function checkLiveStudio() {
     console.log('Real Studio: 3 baseline strategies, 32x32 match autoplay, two random generations, history, six metrics, matrix, rule Diff and DPR2 screenshot passed; static API requests=0, Studio HTTP errors=0, console errors=0, uncaught=0');
 }
 
+async function closeTestServices() {
+    try {
+        if (proc?.pid && proc.exitCode===null && proc.signalCode===null) {
+            try {await send('Browser.close',{},null);await waitForExit(proc,3000);} catch {}
+            await stopOwnedProcess(proc);
+        }
+    } finally {
+        if (server.listening) {
+            server.closeAllConnections();
+            await new Promise(resolve=>server.close(resolve));
+        }
+        if (studioProcess) await stopOwnedProcess(studioProcess);
+    }
+}
+
+const tempRoot=path.resolve(tmpdir());
+const run=await mkdtemp(path.join(tempRoot,'arena-browser-'));
 try {
+    const fixture=spawnSync(python,['-B','-c',[
+        'import sys, threading',
+        'from evolver.mock_server import server',
+        'from evolver.cli import main',
+        'with server() as mock:',
+        '    thread = threading.Thread(target=mock.serve_forever, daemon=True)',
+        '    thread.start()',
+        '    try:',
+        '        code = main(["--mutator","hybrid","--llm-base-url",f"http://127.0.0.1:{mock.server_port}/v1","--llm-model","browser-mock","--out-dir",sys.argv[1],"--generations","3","--seeds-per-gen","2","--bench-seeds","4","--rules-param","max_ticks=25","--run-id","viewer_mock"])',
+        '    finally:',
+        '        mock.shutdown()',
+        '    sys.exit(code)'
+    ].join('\n'),run],{cwd:root,encoding:'utf8',env:{...process.env,LLM_API_KEY:'',LLM_MAX_TOTAL_TOKENS:'100000',PYTHONIOENCODING:'utf-8'}});
+    assert.equal(fixture.status,0,fixture.stderr);
+    const stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
+
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const url='http://127.0.0.1:'+server.address().port+'/viewer/';
+    proc=spawn(browser,['--headless','--disable-background-networking','--no-first-run','--no-default-browser-check',
+        '--remote-debugging-pipe','--user-data-dir='+path.join(run,'test-profile'),'about:blank'],
+        {stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
+    await once(proc,'spawn');
+    proc.stdio[4].on('data',receiveBrowserData);
     const version=await send('Browser.getVersion');
     const {targetId}=await send('Target.createTarget',{url:'about:blank'});
     ({sessionId:session}=await send('Target.attachToTarget',{targetId,flatten:true}));
     await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
     await metrics(1280,800,1);
-    await checkStaticStudio();
+    await checkStaticStudio(url);
     await send('Page.navigate',{url:url+'?replay=../'+realPath});
     await until(el('status')+'?.textContent.includes("'+frames.length+' 帧")');
     assert.equal(await content('seed'),String(header.seed));
@@ -628,11 +651,11 @@ try {
             assert(await evaluate('!!document.querySelector('+JSON.stringify(selector)+')'),selector);
         assert.equal(await content('rationale'),selectedRow(g,s).rationale);
     };
-    const download = async (id,name) => {
+    const download = async (id,name,directory=run) => {
         await click(id);
         assert((await content('status')).includes(name));
         for (let i=0;i<100;i++) {
-            try {return await readFile(path.join(run,name),'utf8');}
+            try {return await readFile(path.join(directory,name),'utf8');}
             catch(err) {if(err.code!=='ENOENT')throw err; await sleep(30);}
         }
         throw Error('下载未完成 '+name);
@@ -647,7 +670,17 @@ try {
         const title=await evaluate('document.querySelector(\'#curve [data-gen="0"][data-slot="0"] title\').textContent');
         assert(title.endsWith(label+' '+cell),title);
     }
+    await until(el('overview')+'.textContent.includes("基准最佳")');
+    assert(await evaluate('!!document.querySelector("#benchmark-curve polygon")'));
+    assert.equal(await evaluate(el('benchmark-rows')+'.children.length'),6);
+    await change('benchmark-series','vs_baselines_duel');
+    await evaluate('document.querySelector(\'#benchmark-curve [data-gen="1"]\').dispatchEvent(new MouseEvent("click"))');
+    await linked(1,stats.generations[1].standings[0].lineage_slot);
+    await change('benchmark-series','vs_hall_of_fame');
+    assert(!await evaluate('document.querySelector(\'#benchmark-curve [data-gen="0"]\')'));
+    await change('benchmark-series','primary_metrics');
     await pickMatrix(2,2); await linked(2,2);
+    assert(await evaluate('!!document.querySelector(\'#benchmark-curve [data-gen="2"][aria-pressed=true]\')'));
     await change('compare-target','0:0');
     const before=selectedRow(0,0), after=selectedRow(2,2);
     const strategyFile=r=>readFile(path.join(run,r.strategy_path),'utf8').then(JSON.parse);
@@ -659,6 +692,7 @@ try {
     assert((await content('rule-details')).includes((expected.added[0]??expected.removed[0]??expected.modified[0]).id));
     assert.deepEqual(JSON.parse(await download('export-strategy',after.strategy_id+'.json')),await strategyFile(after));
     const md=await download('export-report',stats.run_id+'_report.md');
+    assert(md.includes('固定基准评测与置信区间') && md.includes('Wilson 95% CI'));
     assert(md.includes('最终冠军') && md.includes(after.strategy_id) && md.includes('各代排行'));
     await pickMatrix(0,0); assert.equal(await evaluate(el('compare-target')+'.value'),'auto');
     await change('metric','win_rate');
@@ -692,6 +726,14 @@ try {
     await until(el('status')+'.textContent.includes("gen_001.jsonl") && Number('+el('tick')+'.textContent)>0');
     assert(await evaluate(el('evolution')+'.hidden'));
     await click('stats-mode');
+    corruptBenchmark=true;
+    await send('Page.navigate',{url:url+'?stats=../fixture/generation_stats.json'});
+    await until(el('status')+'?.textContent.includes("固定基准未载入")');
+    assert(await evaluate(el('benchmark-section')+'.hidden'));
+    assert((await content('overview')).includes('browser-mock'));
+    corruptBenchmark=false;
+    missingBenchmark=true;
+    const requestsBeforeMissing=benchmarkRequests;
     // Reload a partially copied run: the index remains valid while one companion is absent.
     missingStrategy='/fixture/'+stats.generations[1].standings[index].strategy_path;
     await send('Page.navigate',{url:url+'?stats=../fixture/generation_stats.json'});
@@ -704,6 +746,10 @@ try {
     await change('compare-target','0:0');
     await until(el('rule-details')+'.textContent.includes("跨策略明细对比需要配套策略文件")');
     assert(await evaluate(el('export-strategy')+'.disabled'));
+    assert(await evaluate(el('benchmark-section')+'.hidden'));
+    assert(!(await content('overview')).includes('基准最佳'));
+    assert.equal(benchmarkRequests,requestsBeforeMissing,'missing benchmark must never issue a file request');
+    missingBenchmark=false;
     missingStrategy=null;
     await click('sample-stats');
     await until(el('overview')+'.textContent.includes("sample_offline_run")');
@@ -716,11 +762,17 @@ try {
     assert.equal(await evaluate(el('generation')+'.value'),'1');
     await evaluate(`(async()=>{const dt=new DataTransfer();dt.items.add(new File([await (await fetch('../fixture/generation_stats.json')).text()], 'local.json'));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt}))})()`);
     await until(el('status')+'.textContent.includes("local.json")');
+    assert(await evaluate(el('benchmark-section')+'.hidden'));
+    assert.equal(benchmarkRequests,requestsBeforeMissing);
     await change('generation','2');
     await change('compare-target','0:1');
     assert((await content('rule-details')).includes('跨策略明细对比需要配套策略文件'));
     assert(await evaluate(el('export-strategy')+'.disabled'));
-    await click('export-report'); assert((await content('status')).includes('_report.md'));
+    const localDownloads=path.join(run,'local-downloads');
+    await mkdir(localDownloads);
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:localDownloads},null);
+    const localReport=await download('export-report',stats.run_id+'_report.md',localDownloads);
+    assert(!localReport.includes('固定基准评测与置信区间'));
     await click('watch');
     assert((await content('status')).includes(stats.generations[2].representative_replay));
     assert.deepEqual(errors,[],'analysis console and runtime');
@@ -738,11 +790,9 @@ try {
     await publishScreenshots();
 } finally {
     try {
-        try {await send('Browser.close',{},null);await waitForExit(proc,3000);} catch {}
-        await stopOwnedProcess(proc);
+        await closeTestServices();
     } finally {
-        server.closeAllConnections();
-        server.close();
-        if (studioProcess) await stopOwnedProcess(studioProcess);
+        assert.equal(path.dirname(run),tempRoot);
+        await rm(run,{recursive:true,maxRetries:10,retryDelay:150});
     }
 }

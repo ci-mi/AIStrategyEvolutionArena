@@ -1,6 +1,6 @@
 import {optionalArtifacts} from './optional_artifacts.js';
 import {buildEvolutionReport, downloadFile} from './report_export.js';
-import {lineageSeries, formatMetric, metricNames} from './stats_parser.js';
+import {lineageSeries, formatMetric, metricNames, parseBenchmark} from './stats_parser.js';
 import {ruleDiff, conditionDiff} from './rule_diff.js';
 import {createFactionBadge, getFactionStyle} from './factions.js';
 
@@ -35,7 +35,10 @@ export function artifactURL(path, source) {
     return url.href;
 }
 
-function overview(stats) {
+const rate = value => (100 * value).toFixed(2) + '%';
+const interval = m => '[' + rate(m.win_rate_ci95_low) + ', ' + rate(m.win_rate_ci95_high) + ']';
+
+function overview(stats, benchmark) {
     const {summary} = stats;
     const card = (label, value, cls) => {
         const container = element('dl', undefined, cls);
@@ -58,6 +61,14 @@ function overview(stats) {
         block.lastElementChild.append(name, element('small', 'Gen ' + champion.generation + ' / ' + champion.strategy_id));
         metrics.append(block);
     }
+    if (benchmark) {
+        const best = benchmark.summary.best_by_benchmark;
+        const block = card('基准最佳', '', 'evo-champion');
+        block.lastElementChild.append(element('span', best.strategy_name), element('small', 'Gen ' + best.generation +
+            ' / ' + rate(best.win_rate)), element('small', '95% CI ' + interval(best)));
+        metrics.classList.add('with-benchmark');
+        metrics.append(block);
+    }
     $('overview').replaceChildren(context, metrics);
 }
 
@@ -72,6 +83,105 @@ export function evolutionView({watch, status}) {
     const rowAt = (gen, id) => stats.generations[gen].standings.find(r => r.lineage_slot === id);
     const current = () => rowAt(generation, slot);
     let chartWidth = 0;
+
+    let benchmark, loadId = 0, benchmarkSchema;
+    const benchChart = $('benchmark-curve');
+
+    function benchmarkCurve() {
+        if (!benchmark) return;
+        const width = Math.floor(benchChart.getBoundingClientRect().width);
+        if (!width) return;
+        const series = $('benchmark-series').value, last = stats.generations.length - 1;
+        const x = g => 45 + (last ? g / last : 0.5) * (width - 74);
+        const y = v => 132 - 120 * v;
+        benchChart.replaceChildren();
+        benchChart.setAttribute('viewBox', '0 0 ' + width + ' 160');
+        for (const value of [0, 0.5, 1]) benchChart.append(
+            svg('line', {x1:45, x2:width-29, y1:y(value), y2:y(value), class:'evo-gridline'}),
+            svg('text', {x:38, y:y(value)+4, 'text-anchor':'end'}, (value*100)+'%'));
+        for (const g of new Set([0, last]))
+            benchChart.append(svg('text', {x:x(g), y:154, 'text-anchor':'middle'}, 'Gen ' + g));
+        // A missing Hall matchup breaks the series. It carries no observation at that generation.
+        let segment = [];
+        const points = document.createDocumentFragment();
+        function drawSegment() {
+            if (!segment.length) return;
+            const coords = (items, key) => items.map(([g,m]) => x(g) + ',' + y(m[key])).join(' ');
+            benchChart.append(svg('polygon', {class:'benchmark-band', points:coords(segment,'win_rate_ci95_high') +
+                ' ' + coords([...segment].reverse(),'win_rate_ci95_low')}),
+                svg('polyline', {class:'benchmark-line', points:coords(segment,'win_rate')}));
+            segment = [];
+        }
+        for (const g of benchmark.generations) {
+            const m = series === 'primary_metrics' ? g.primary_metrics : g[series]?.aggregate;
+            if (!m) { drawSegment(); continue; }
+            segment.push([g.generation, m]);
+            const label = 'Gen ' + g.generation + ' / ' + rate(m.win_rate) + ' / 95% CI ' + interval(m);
+            const node = svg('g', {role:'button', tabindex:0, 'aria-label':label, 'data-gen':g.generation,
+                'aria-pressed':g.generation === generation});
+            node.append(svg('title', {}, label),
+                svg('line', {x1:x(g.generation), x2:x(g.generation), y1:y(m.win_rate_ci95_low),
+                    y2:y(m.win_rate_ci95_high), class:'benchmark-whisker'}),
+                svg('circle', {cx:x(g.generation), cy:y(m.win_rate), r:5}));
+            node.onclick = () => select(g.generation, g.champion_slot);
+            node.onkeydown = event => {
+                if (['Enter', ' '].includes(event.key)) {
+                    event.preventDefault();
+                    node.onclick();
+                    benchChart.querySelector('[aria-pressed=true]')?.focus();
+                }
+            };
+            points.append(node);
+        }
+        drawSegment();
+        $('benchmark-caption').textContent = points.childElementCount ?
+            '折线为独胜率，阴影为 Wilson 95% 置信区间。每组 ' + benchmark.config.seeds_per_matchup + ' 个固定种子。' :
+            '这些代尚无异构名人堂对手。';
+        benchChart.append(points);
+    }
+    new ResizeObserver(benchmarkCurve).observe(benchChart);
+    $('benchmark-series').onchange = benchmarkCurve;
+
+    function benchmarkDetail() {
+        if (!benchmark) return;
+        const g = benchmark.generations[generation], rows = $('benchmark-rows');
+        rows.replaceChildren();
+        $('benchmark-detail').textContent = 'Gen ' + generation + (g ? ' / ' + g.champion_name + ' 对手拆解' : ' / 等待基准评测');
+        function add(mode, opponent, m) {
+            const row = element('tr');
+            for (const value of [mode, opponent, [m.wins,m.ties,m.losses].join(' / '), rate(m.win_rate),
+                interval(m), m.avg_score.toFixed(2), m.cached ? '缓存' : '实测']) row.append(element('td', value));
+            rows.append(row);
+        }
+        for (const r of g?.vs_baselines_ffa?.by_lineup ?? []) add('混战', r.opponent_ids.join(' / '), r.stats);
+        for (const r of g?.vs_baselines_duel.by_opponent ?? []) add('1v1', r.opponent_name + ' / ' + r.opponent_id, r.stats);
+        for (const r of g?.vs_hall_of_fame?.by_opponent ?? []) add('名人堂', 'Gen '+r.inducted_generation+' / '+r.strategy_id, r.stats);
+        const alerts = benchmark.summary.cycle_alert_generations.map(i => benchmark.generations[i]);
+        $('benchmark-alert').hidden = !alerts.length;
+        $('benchmark-alert').textContent = alerts.length ? '循环克制告警（对历史对手的独胜率置信上界低于 50%）：' +
+            alerts.map(r => 'Gen ' + r.generation + ' / ' + r.vs_hall_of_fame.regression_alerts.join('、')).join('；') : '';
+        benchmarkCurve();
+    }
+
+    async function loadBenchmark(id, read, url) {
+        let response;
+        try { response = await read(artifactURL('benchmark.json', url)); }
+        catch { return; } // An absent optional companion is normal.
+        try {
+            benchmarkSchema ??= await fetch('../contracts/benchmark_report.schema.json').then(r => {
+                if (!r.ok) throw Error('无法读取固定基准契约');
+                return r.json();
+            });
+            const text = await response.text();
+            if (id !== loadId) return;
+            benchmark = parseBenchmark(text, benchmarkSchema, stats);
+            $('benchmark-section').hidden = false;
+            overview(stats, benchmark);
+            benchmarkDetail();
+        } catch (error) {
+            if (id === loadId) status('固定基准未载入：' + error.message);
+        }
+    }
 
     function updateChartSelection() {
         const axis = chart.querySelector('.generation-guide');
@@ -339,6 +449,7 @@ export function evolutionView({watch, status}) {
         }
         updateChartSelection();
         updateMatrixSelection();
+        if (rebuild) benchmarkDetail();
         excludeCurrent();
         const row = record.standings.find(entry => entry.lineage_slot === slot);
         const mutation = record.mutations.find(item => item.lineage_slot === slot);
@@ -366,7 +477,7 @@ export function evolutionView({watch, status}) {
     };
     $('export-report').onclick = async () => {
         const name = stats.run_id + '_report.md';
-        const report = buildEvolutionReport(stats,generation,slot,await reportDetails);
+        const report = buildEvolutionReport(stats,generation,slot,await reportDetails,benchmark);
         downloadFile(name,'text/markdown;charset=utf-8',report);
         status('已导出分析报告 ' + name);
     };
@@ -378,6 +489,11 @@ export function evolutionView({watch, status}) {
     };
     return (nextStats, url, indexed) => {
         stats = nextStats; source = url; readArtifact = url ? optionalArtifacts(url,indexed) : null;
+        ++loadId;
+        benchmark = null;
+        $('benchmark-section').hidden = true;
+        $('benchmark-series').value = 'primary_metrics';
+        if (url && indexed) loadBenchmark(loadId, readArtifact, url);
         hidden.clear(); files.clear(); generation = undefined; chartWidth = 0;
         $('stats-empty').hidden = true; $('stats-content').hidden = false;
         overview(stats);

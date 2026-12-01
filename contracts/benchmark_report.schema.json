@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-strategy-arena.local/contracts/benchmark_report.schema.json",
+  "title": "BenchmarkReport",
+  "description": "Sidecar cross-module contract produced by evolver/ and optionally consumed by viewer/ for fixed-seed baseline benchmarking, Wilson 95% confidence intervals, and hall-of-fame cycle detection.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "created_at",
+    "engine_version",
+    "benchmark_seed",
+    "config",
+    "generations",
+    "hall_of_fame",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "engine_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "benchmark_seed": {
+      "$ref": "#/$defs/uint64"
+    },
+    "config": {
+      "$ref": "#/$defs/benchmark_config"
+    },
+    "generations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/generation_benchmark"
+      }
+    },
+    "hall_of_fame": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/hof_entry"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/benchmark_summary"
+    }
+  },
+  "$defs": {
+    "uint64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "strategy_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,47}$"
+    },
+    "sha256_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rules_params_partial": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "map_width": { "type": "integer", "minimum": 16, "maximum": 128 },
+        "map_height": { "type": "integer", "minimum": 16, "maximum": 128 },
+        "max_ticks": { "type": "integer", "minimum": 10, "maximum": 5000 },
+        "stop_on_last_faction_standing": { "type": "boolean" },
+        "initial_units_per_faction": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "max_units_per_faction": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "initial_energy": { "type": "integer", "minimum": 10, "maximum": 500 },
+        "max_energy": { "type": "integer", "minimum": 20, "maximum": 1000 },
+        "vision_radius": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "signal_radius": { "type": "integer", "minimum": 1, "maximum": 40 },
+        "signal_ttl": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "upkeep_cost": { "type": "integer", "minimum": 0, "maximum": 20 },
+        "move_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "harvest_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "harvest_amount": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "attack_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "attack_damage": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "kill_bounty": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "corpse_drop_max": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "broadcast_cost": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "reproduce_threshold": { "type": "integer", "minimum": 10, "maximum": 1000 },
+        "reproduce_cost": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "child_initial_energy": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "resource_cluster_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "max_cell_resource": { "type": "integer", "minimum": 10, "maximum": 1000 },
+        "regen_tile_threshold": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "regen_interval": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "regen_amount": { "type": "integer", "minimum": 0, "maximum": 50 }
+      }
+    },
+    "frozen_strategy_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strategy_id", "strategy_name", "source_path", "sha256"],
+      "properties": {
+        "strategy_id": { "$ref": "#/$defs/strategy_id" },
+        "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "source_path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256_hex" }
+      }
+    },
+    "benchmark_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seeds_per_matchup",
+        "benchmark_seeds",
+        "factions_per_match",
+        "primary_suite",
+        "hall_of_fame_capacity",
+        "baselines",
+        "rules_params"
+      ],
+      "properties": {
+        "seeds_per_matchup": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "benchmark_seeds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/uint64" }
+        },
+        "factions_per_match": { "type": "integer", "minimum": 2, "maximum": 6 },
+        "primary_suite": {
+          "type": "string",
+          "enum": ["ffa_baselines", "duel_baselines"]
+        },
+        "hall_of_fame_capacity": { "type": "integer", "minimum": 0, "maximum": 32 },
+        "baselines": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/frozen_strategy_ref" }
+        },
+        "rules_params": { "$ref": "#/$defs/rules_params_partial" }
+      }
+    },
+    "matchup_stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "matches",
+        "wins",
+        "ties",
+        "losses",
+        "win_rate",
+        "win_rate_ci95_low",
+        "win_rate_ci95_high",
+        "avg_score",
+        "avg_rank",
+        "cached"
+      ],
+      "properties": {
+        "matches": { "type": "integer", "minimum": 1 },
+        "wins": { "type": "integer", "minimum": 0 },
+        "ties": { "type": "integer", "minimum": 0 },
+        "losses": { "type": "integer", "minimum": 0 },
+        "win_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "win_rate_ci95_low": { "type": "number", "minimum": 0, "maximum": 1 },
+        "win_rate_ci95_high": { "type": "number", "minimum": 0, "maximum": 1 },
+        "avg_score": { "type": "number", "minimum": 0 },
+        "avg_rank": { "type": "number", "minimum": 1 },
+        "cached": { "type": "boolean" }
+      }
+    },
+    "duel_opponent_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opponent_id", "opponent_name", "stats"],
+      "properties": {
+        "opponent_id": { "$ref": "#/$defs/strategy_id" },
+        "opponent_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "stats": { "$ref": "#/$defs/matchup_stats" }
+      }
+    },
+    "ffa_lineup_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opponent_ids", "stats"],
+      "properties": {
+        "opponent_ids": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/strategy_id" }
+        },
+        "stats": { "$ref": "#/$defs/matchup_stats" }
+      }
+    },
+    "hof_opponent_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inducted_generation", "strategy_id", "strategy_name", "stats"],
+      "properties": {
+        "inducted_generation": { "type": "integer", "minimum": 0 },
+        "strategy_id": { "$ref": "#/$defs/strategy_id" },
+        "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "stats": { "$ref": "#/$defs/matchup_stats" }
+      }
+    },
+    "generation_benchmark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "champion_id",
+        "champion_name",
+        "champion_path",
+        "champion_slot",
+        "champion_sha256",
+        "primary_metrics",
+        "vs_baselines_duel",
+        "vs_baselines_ffa",
+        "vs_hall_of_fame"
+      ],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 0 },
+        "champion_id": { "$ref": "#/$defs/strategy_id" },
+        "champion_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "champion_path": { "type": "string", "minLength": 1 },
+        "champion_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "champion_sha256": { "$ref": "#/$defs/sha256_hex" },
+        "primary_metrics": { "$ref": "#/$defs/matchup_stats" },
+        "vs_baselines_duel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["aggregate", "by_opponent"],
+          "properties": {
+            "aggregate": { "$ref": "#/$defs/matchup_stats" },
+            "by_opponent": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 6,
+              "items": { "$ref": "#/$defs/duel_opponent_result" }
+            }
+          }
+        },
+        "vs_baselines_ffa": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["factions_per_match", "aggregate", "by_lineup"],
+              "properties": {
+                "factions_per_match": { "type": "integer", "minimum": 3, "maximum": 6 },
+                "aggregate": { "$ref": "#/$defs/matchup_stats" },
+                "by_lineup": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "$ref": "#/$defs/ffa_lineup_result" }
+                }
+              }
+            }
+          ]
+        },
+        "vs_hall_of_fame": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["aggregate", "by_opponent", "regression_alerts"],
+              "properties": {
+                "aggregate": { "$ref": "#/$defs/matchup_stats" },
+                "by_opponent": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": { "$ref": "#/$defs/hof_opponent_result" }
+                },
+                "regression_alerts": {
+                  "type": "array",
+                  "items": { "$ref": "#/$defs/strategy_id" }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "hof_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inducted_generation",
+        "strategy_id",
+        "strategy_name",
+        "strategy_path",
+        "strategy_sha256",
+        "primary_win_rate",
+        "primary_avg_score"
+      ],
+      "properties": {
+        "inducted_generation": { "type": "integer", "minimum": 0 },
+        "strategy_id": { "$ref": "#/$defs/strategy_id" },
+        "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "strategy_path": { "type": "string", "minLength": 1 },
+        "strategy_sha256": { "$ref": "#/$defs/sha256_hex" },
+        "primary_win_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "primary_avg_score": { "type": "number", "minimum": 0 }
+      }
+    },
+    "benchmark_champion_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "strategy_id",
+        "strategy_name",
+        "strategy_path",
+        "lineage_slot",
+        "win_rate",
+        "win_rate_ci95_low",
+        "win_rate_ci95_high",
+        "avg_score"
+      ],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 0 },
+        "strategy_id": { "$ref": "#/$defs/strategy_id" },
+        "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "strategy_path": { "type": "string", "minLength": 1 },
+        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "win_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "win_rate_ci95_low": { "type": "number", "minimum": 0, "maximum": 1 },
+        "win_rate_ci95_high": { "type": "number", "minimum": 0, "maximum": 1 },
+        "avg_score": { "type": "number", "minimum": 0 }
+      }
+    },
+    "benchmark_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "completed_generations",
+        "total_benchmark_matches",
+        "cached_matchups",
+        "best_by_benchmark",
+        "final_champion_benchmark",
+        "monotonic_gain",
+        "cycle_alert_generations"
+      ],
+      "properties": {
+        "completed_generations": { "type": "integer", "minimum": 1 },
+        "total_benchmark_matches": { "type": "integer", "minimum": 0 },
+        "cached_matchups": { "type": "integer", "minimum": 0 },
+        "best_by_benchmark": { "$ref": "#/$defs/benchmark_champion_ref" },
+        "final_champion_benchmark": { "$ref": "#/$defs/benchmark_champion_ref" },
+        "monotonic_gain": { "type": "number", "minimum": -1, "maximum": 1 },
+        "cycle_alert_generations": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

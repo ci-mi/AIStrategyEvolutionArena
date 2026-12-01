@@ -171,3 +171,17 @@
 @media (prefers-reduced-motion: no-preference) {
     .matrix-scroll, #live-view {scroll-behavior: smooth;}
 }
+
+@media (min-width: 901px) {
+    .evo-metrics.with-benchmark { grid-template-columns: repeat(4, minmax(0,1fr)) repeat(3, minmax(0,2fr)); }
+}
+#benchmark-curve { display: block; width: 100%; height: 160px; }
+#benchmark-curve text, #benchmark-caption { fill: var(--muted); color: var(--muted); font-size: 12px; }
+.benchmark-band { fill: var(--accent); fill-opacity: .18; }
+.benchmark-line, .benchmark-whisker { stroke: var(--accent); fill: none; stroke-width: 2px; }
+.benchmark-whisker { stroke-opacity: .55; }
+#benchmark-curve [role=button] { fill: var(--accent); cursor: pointer; }
+#benchmark-curve [aria-pressed=true] circle { stroke: var(--ink); stroke-width: 3px; }
+#benchmark-section caption { text-align: left; margin-bottom: 6px; font-weight: 600; }
+#benchmark-rows tr { cursor: default; }
+#benchmark-alert { padding: 8px; border-left: 2px solid var(--accent); overflow-wrap: anywhere; }

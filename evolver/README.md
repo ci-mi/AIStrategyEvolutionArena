@@ -17,12 +17,12 @@ Get-FileHash evolver/runs/review-one/generation_stats.json,evolver/runs/review-f
 
 | 参数 | 默认值及用途 |
 |---|---|
-| `--generations`、`--seeds-per-gen` | 5 代，每代 5 个种子。契约范围分别为 1–1000 和 1–500 |
+| `--generations`、`--seeds-per-gen` | 5 代，每代 12 个种子。契约范围分别为 1–1000 和 1–500 |
 | `--evolution-seed`、`--workers` | uint64 种子 2026；并发数为 CPU 核数与 4 的较小值 |
 | `--init-strategies <文件 ...>` | 按给定顺序分配槽位，要求 2–12 个不同策略 ID。默认顺序为采集、掠夺、游走 |
 | `--factions-per-match` | 默认取种群数与 3 的较小值，支持 2–6 方 |
 | `--elite-count`、`--max-retries` | 保留 1 个精英；非精英首轮失败后最多再试 3 次 |
-| `--engine-bin`、`--no-engine-validation` | 可覆盖二进制路径。默认每局先以真实配置执行 `--validate-only` |
+| `--engine-bin`、`--no-engine-validation` | 可覆盖二进制路径。默认每代在线程池启动前对每个不同槽位组合执行一次 `--validate-only` |
 | `--rules-param key=value`、`--rules-json 文件` | 前者可重复，值按 JSON 解析，例如 `max_ticks=200`。后者直接提供规则参数对象，两个入口互斥 |
 | `--no-save-replays` | 关闭每代首局回放，全部对局从 stdout 读取单行摘要 |
 | `--inject-fault`、`--fault-failures N` | 按非精英槽位、按代独立计数，先失败 N 次再恢复。故障模式见下文 |
@@ -36,6 +36,14 @@ Get-FileHash evolver/runs/review-one/generation_stats.json,evolver/runs/review-f
 - 精英保留原 ID 和策略内容，策略文件中的 `generation` 表示其产生代。普通变异以本槽位上代策略为主父代，交叉时另记录实际供体 ID。每次增删或调整 1–2 条规则。前五高频规则仅统计用户定义的正命中规则；回退待机占比的分母包含全部命中。死亡高峰列出所有并列最多的非零桶。
 - `total_mutations_attempted` 包括每次重试；`total_validation_rejections` 每个失败提案计一次，包含策略师运行时异常；`total_fallbacks` 每个实际回退的槽位计一次。每代的 `mutations` 记录形成本代的操作。
 - 离线 random 模式为支持完整文件哈希比对，`created_at` 使用固定 UTC 复现纪元 `1970-01-01T00:00:00Z`。有回放时从实际回放头读取 `engine_version`；纯跑批时记录引擎二进制的 SHA-256 前 32 位十六进制指纹。比较两轮文件时请使用同一运行 ID、引擎、参数和 Python 环境。
+
+## 固定基准与名人堂
+
+CLI 默认每组使用 16 个固定种子。`--bench-seeds` 接受 0–500，0 关闭。`--bench-seed` 默认为 20260808，接受 uint64。`--hall-size` 默认为 8，接受 0–32，0 关闭名人堂。Python API 和 Studio 默认关闭基准。Studio 接受每代 1–200 个种子和每组 0–200 个基准种子。
+
+启用后，每代发布统计索引，再发布经契约校验的 `benchmark.json`。冠军坐 0 号位，分别对阵三个冻结基线。两方赛以 1v1 汇总为主基准，三方赛枚举三组双基线对手，四至六方赛使用全部三个基线组成四方局。比较运行时应保持引擎、赛制、规则覆盖、基线与基准种子一致。代内冠军沿用原排名，基准最佳依次按主基准独胜率、Wilson 95% 下界、均分和最早代数选出。
+
+各组合与汇总都从场次及整数总分计算。平局计入独胜率分母。每代冠军先挑战规则不同的历史成员，独胜率的 Wilson 95% 上界严格低于 50% 时记录该对手的退化告警。结果缓存在本次进程内，缓存命中按子对阵计数，实际引擎场数单列。随机变异阈值和 LLM 行动成本随有效规则联动。
 
 ## 产物
 

@@ -4,7 +4,7 @@ const kinds = [['added', '新增'], ['removed', '删除'], ['modified', '修改'
 const escapeText = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;')
     .replaceAll('>','&gt;').replace(/[\\`*_\[\]|]/g, '\\$&').replace(/[\r\n]+/g, ' ');
 
-export function buildEvolutionReport(stats, selectedGen, selectedSlot, diffContext = {}) {
+export function buildEvolutionReport(stats, selectedGen, selectedSlot, diffContext = {}, benchmark = null) {
     const gen = stats.generations[selectedGen];
     const row = gen.standings.find(r => r.lineage_slot === selectedSlot);
     const mutation = gen.mutations.find(m => m.lineage_slot === selectedSlot);
@@ -42,6 +42,20 @@ export function buildEvolutionReport(stats, selectedGen, selectedSlot, diffConte
             for (const [kind,label] of kinds) lines.push('- ' + label + '：' + (mutation.diff_summary[kind+'_rules'].join('，') || '无'));
         }
         lines.push(diffContext.note || (mutation ? '当前来源仅提供规则变动概要。' : '初始种群没有主父代。'));
+    }
+    if (benchmark) {
+        const best = benchmark.summary.best_by_benchmark;
+        const pct = n => (n * 100).toFixed(2) + '%';
+        lines.push('', '## 固定基准评测与置信区间', '',
+            '基准最佳：' + champion(best) + '，主赛制为' + (benchmark.config.primary_suite === 'ffa_baselines' ? '混战' : '1v1') +
+            '，每组 ' + benchmark.config.seeds_per_matchup + ' 个固定种子。', '',
+            '| 代 | 冠军 | 胜 / 平 / 负 | 独胜率 | Wilson 95% CI | 名人堂克制对手 |', '|---:|---|---|---:|---|---|');
+        for (const g of benchmark.generations) {
+            const m = g.primary_metrics;
+            lines.push('| ' + [g.generation, g.champion_id, [m.wins,m.ties,m.losses].join(' / '), pct(m.win_rate),
+                '[' + pct(m.win_rate_ci95_low) + ', ' + pct(m.win_rate_ci95_high) + ']',
+                g.vs_hall_of_fame?.regression_alerts.join('，') || '无'].join(' | ') + ' |');
+        }
     }
     return lines.join('\n').replaceAll('\u00b7',' / ') + '\n';
 }

@@ -130,6 +130,105 @@ def check_generation_stats_semantic_invariants(stats: dict, label: str) -> list[
     return errors
 
 
+def _check_matchup_stats_invariants(stats: dict, where: str) -> list[str]:
+    errors: list[str] = []
+    matches = stats.get("matches", 0)
+    wins = stats.get("wins", 0)
+    ties = stats.get("ties", 0)
+    losses = stats.get("losses", 0)
+    if wins + ties + losses != matches:
+        errors.append(f"{where}: wins+ties+losses ({wins + ties + losses}) != matches ({matches})")
+    wr = stats.get("win_rate", 0)
+    lo = stats.get("win_rate_ci95_low", 0)
+    hi = stats.get("win_rate_ci95_high", 0)
+    if not (0 <= lo <= wr <= hi <= 1):
+        errors.append(f"{where}: invalid CI ordering lo={lo}, win_rate={wr}, hi={hi}")
+    return errors
+
+
+def check_benchmark_report_semantic_invariants(report: dict, label: str) -> list[str]:
+    errors: list[str] = []
+    cfg = report.get("config", {})
+    seeds = cfg.get("benchmark_seeds", [])
+    spm = cfg.get("seeds_per_matchup", 0)
+    if len(seeds) != spm:
+        errors.append(f"{label}: len(config.benchmark_seeds) ({len(seeds)}) != seeds_per_matchup ({spm})")
+    if len(set(seeds)) != len(seeds):
+        errors.append(f"{label}: config.benchmark_seeds contains duplicates")
+    fpm = cfg.get("factions_per_match", 2)
+    primary_suite = cfg.get("primary_suite")
+    if fpm == 2 and primary_suite != "duel_baselines":
+        errors.append(f"{label}: factions_per_match=2 requires primary_suite='duel_baselines'")
+    if fpm >= 3 and primary_suite != "ffa_baselines":
+        errors.append(f"{label}: factions_per_match={fpm} requires primary_suite='ffa_baselines'")
+
+    baselines = cfg.get("baselines", [])
+    baseline_ids = [b.get("strategy_id") for b in baselines]
+    if len(set(baseline_ids)) != len(baseline_ids):
+        errors.append(f"{label}: config.baselines contains duplicate strategy_id")
+
+    generations = report.get("generations", [])
+    summary = report.get("summary", {})
+    if summary.get("completed_generations") != len(generations):
+        errors.append(
+            f"{label}: summary.completed_generations ({summary.get('completed_generations')}) != len(generations) ({len(generations)})"
+        )
+
+    hof_cap = cfg.get("hall_of_fame_capacity", 0)
+    hof = report.get("hall_of_fame", [])
+    if len(hof) > hof_cap:
+        errors.append(f"{label}: len(hall_of_fame) ({len(hof)}) > hall_of_fame_capacity ({hof_cap})")
+
+    alert_gens: list[int] = []
+    for expected_gen, rec in enumerate(generations):
+        gen_idx = rec.get("generation")
+        prefix = f"{label}: generations[{expected_gen}]"
+        if gen_idx != expected_gen:
+            errors.append(f"{prefix}.generation must be {expected_gen}, got {gen_idx}")
+        errors.extend(_check_matchup_stats_invariants(rec.get("primary_metrics", {}), f"{prefix}.primary_metrics"))
+
+        duel = rec.get("vs_baselines_duel", {})
+        errors.extend(_check_matchup_stats_invariants(duel.get("aggregate", {}), f"{prefix}.vs_baselines_duel.aggregate"))
+        duel_opps = duel.get("by_opponent", [])
+        if [o.get("opponent_id") for o in duel_opps] != baseline_ids:
+            errors.append(f"{prefix}.vs_baselines_duel.by_opponent ids do not match config.baselines")
+        for idx, opp in enumerate(duel_opps):
+            errors.extend(_check_matchup_stats_invariants(opp.get("stats", {}), f"{prefix}.vs_baselines_duel.by_opponent[{idx}]"))
+
+        ffa = rec.get("vs_baselines_ffa")
+        if fpm == 2 and ffa is not None:
+            errors.append(f"{prefix}.vs_baselines_ffa must be null when factions_per_match == 2")
+        if fpm >= 3:
+            if ffa is None:
+                errors.append(f"{prefix}.vs_baselines_ffa must not be null when factions_per_match >= 3")
+            else:
+                errors.extend(_check_matchup_stats_invariants(ffa.get("aggregate", {}), f"{prefix}.vs_baselines_ffa.aggregate"))
+                for idx, lineup in enumerate(ffa.get("by_lineup", [])):
+                    errors.extend(_check_matchup_stats_invariants(lineup.get("stats", {}), f"{prefix}.vs_baselines_ffa.by_lineup[{idx}]"))
+
+        expected_primary = duel.get("aggregate") if primary_suite == "duel_baselines" else (ffa or {}).get("aggregate")
+        if expected_primary is not None and rec.get("primary_metrics") != expected_primary:
+            errors.append(f"{prefix}.primary_metrics does not equal {primary_suite}.aggregate")
+
+        vs_hof = rec.get("vs_hall_of_fame")
+        if vs_hof is not None:
+            errors.extend(_check_matchup_stats_invariants(vs_hof.get("aggregate", {}), f"{prefix}.vs_hall_of_fame.aggregate"))
+            hof_opp_ids = [o.get("strategy_id") for o in vs_hof.get("by_opponent", [])]
+            for idx, opp in enumerate(vs_hof.get("by_opponent", [])):
+                errors.extend(_check_matchup_stats_invariants(opp.get("stats", {}), f"{prefix}.vs_hall_of_fame.by_opponent[{idx}]"))
+            alerts = vs_hof.get("regression_alerts", [])
+            if any(aid not in hof_opp_ids for aid in alerts):
+                errors.append(f"{prefix}.vs_hall_of_fame.regression_alerts contains unknown opponent id")
+            if alerts:
+                alert_gens.append(gen_idx)
+
+    if summary.get("cycle_alert_generations") != alert_gens:
+        errors.append(
+            f"{label}: summary.cycle_alert_generations ({summary.get('cycle_alert_generations')}) != {alert_gens}"
+        )
+    return errors
+
+
 def validate_replay_file(validator: Draft202012Validator, path: Path) -> list[str]:
     errors: list[str] = []
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -165,6 +264,11 @@ def main() -> int:
         type=Path,
         help="Additional generation_stats.json file to validate against generation_stats.schema.json",
     )
+    parser.add_argument(
+        "--benchmark-report",
+        type=Path,
+        help="Additional benchmark.json file to validate against benchmark_report.schema.json",
+    )
     args = parser.parse_args()
 
     schema_files = {
@@ -172,6 +276,7 @@ def main() -> int:
         "match_config": CONTRACTS_DIR / "match_config.schema.json",
         "replay_frame": CONTRACTS_DIR / "replay_frame.schema.json",
         "generation_stats": CONTRACTS_DIR / "generation_stats.schema.json",
+        "benchmark_report": CONTRACTS_DIR / "benchmark_report.schema.json",
     }
 
     validators: dict[str, Draft202012Validator] = {}
@@ -225,6 +330,16 @@ def main() -> int:
     else:
         print(f"[OK] Generation stats example valid: {gen_stats_file.relative_to(ROOT)}")
 
+    bench_file = EXAMPLES_DIR / "sample_benchmark_report.json"
+    bench_data = load_json(bench_file)
+    errs = validate_object(validators["benchmark_report"], bench_data, str(bench_file.relative_to(ROOT)))
+    if isinstance(bench_data, dict):
+        errs.extend(check_benchmark_report_semantic_invariants(bench_data, str(bench_file.relative_to(ROOT))))
+    if errs:
+        all_errors.extend(errs)
+    else:
+        print(f"[OK] Benchmark report example valid: {bench_file.relative_to(ROOT)}")
+
     if args.replay is not None:
         errs = validate_replay_file(validators["replay_frame"], args.replay)
         if errs:
@@ -252,6 +367,16 @@ def main() -> int:
         else:
             print(f"[OK] Generation stats file valid: {args.generation_stats}")
 
+    if args.benchmark_report is not None:
+        data = load_json(args.benchmark_report)
+        errs = validate_object(validators["benchmark_report"], data, str(args.benchmark_report))
+        if isinstance(data, dict):
+            errs.extend(check_benchmark_report_semantic_invariants(data, str(args.benchmark_report)))
+        if errs:
+            all_errors.extend(errs)
+        else:
+            print(f"[OK] Benchmark report file valid: {args.benchmark_report}")
+
     # Negative smoke check: ensure invalid strategy is actually rejected
     bad_strategy = {
         "schema_version": "1.0.0",
@@ -265,6 +390,16 @@ def main() -> int:
         all_errors.append("Negative smoke test failed: invalid strategy was not rejected!")
     else:
         print("[OK] Negative smoke test passed: invalid strategy rejected as expected")
+
+    bad_benchmark = {
+        "schema_version": "1.0.0",
+        "run_id": "bad bench!",
+        "benchmark_seed": -1,
+    }
+    if not list(validators["benchmark_report"].iter_errors(bad_benchmark)):
+        all_errors.append("Negative smoke test failed: invalid benchmark report was not rejected!")
+    else:
+        print("[OK] Negative smoke test passed: invalid benchmark report rejected as expected")
 
     if all_errors:
         print("\nValidation FAILED:", file=sys.stderr)

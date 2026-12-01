@@ -91,7 +91,7 @@ def test_balanced_schedule_and_unsigned_seeds():
 
 def cli(out, *args):
     result = subprocess.run([sys.executable, "-B", "-m", "evolver", "--out-dir", str(out),
-                             "--run-id", "test", "--rules-param", "max_ticks=10", *args],
+                             "--run-id", "test", "--bench-seeds", "0", "--rules-param", "max_ticks=10", *args],
                             capture_output=True, cwd=ROOT, encoding="utf-8",
                             env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     assert result.returncode == 0, result.stderr
@@ -145,6 +145,7 @@ def test_real_twenty_generations(tmp_path):
     assert stats == runs[1] and stats["summary"]["completed_generations"] == 20
     assert stats["summary"]["total_matches"] == 60 and stats["summary"]["total_fallbacks"] == 0
     files = lambda path: {f.relative_to(path) for f in path.rglob("*") if f.is_file()}
+    assert not (a / "benchmark.json").exists()
     assert files(a) == files(b)
     for f in files(a):
         assert (a / f).read_bytes() == (b / f).read_bytes(), f

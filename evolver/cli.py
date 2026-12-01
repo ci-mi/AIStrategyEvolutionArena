@@ -6,6 +6,7 @@ from pathlib import Path
 
 from jsonschema import ValidationError
 
+from .benchmark import DEFAULT_BENCHMARK_SEED
 from .common import BASELINES, ROOT, read_json
 from .engine_loop import run
 from .llm_config import dotenv, load_config
@@ -18,7 +19,10 @@ from .tournament import DEFAULT_ENGINE
 def main(argv=None):
     parser = argparse.ArgumentParser(description="AI 策略进化竞技场 · 离线演化")
     parser.add_argument("--generations", type=int, default=5)
-    parser.add_argument("--seeds-per-gen", type=int, default=5)
+    parser.add_argument("--seeds-per-gen", type=int, default=12)
+    parser.add_argument("--bench-seeds", type=int, default=16, help="每组固定基准种子数，0 关闭（0..500）")
+    parser.add_argument("--bench-seed", type=int, default=DEFAULT_BENCHMARK_SEED, help="固定基准种子（uint64）")
+    parser.add_argument("--hall-size", type=int, default=8, help="历代冠军名人堂容量（0..32）")
     parser.add_argument("--evolution-seed", type=int, default=2026)
     parser.add_argument("--elite-count", type=int, default=1)
     parser.add_argument("--max-retries", type=int, default=3)
@@ -83,6 +87,7 @@ def main(argv=None):
             strategist = FaultInjectingStrategist(strategist, mode, n)
         stats = run(mutator_mode=args.mutator, llm_model=llm.model if llm else None, config=config, seed=args.evolution_seed, run_id=run_id, root=root,
                     initial_paths=args.init_strategies, engine=args.engine_bin.resolve(), workers=args.workers,
+                    bench_seeds=args.bench_seeds, bench_seed=args.bench_seed, hall_size=args.hall_size,
                     save_replays=not args.no_save_replays, preflight=not args.no_engine_validation, strategist=strategist)
     except (ValueError, OSError, ValidationError) as exc:
         message = exc.message if isinstance(exc, ValidationError) else str(exc)
@@ -92,6 +97,10 @@ def main(argv=None):
     print(f"完成 {s['completed_generations']} 代 / {s['total_matches']} 场；"
           f"拦截 {s['total_validation_rejections']} 次，回退 {s['total_fallbacks']} 次；"
           f"最终冠军 {s['final_champion']['strategy_id']}。\n{root.resolve() / 'generation_stats.json'}")
+    if args.bench_seeds:
+        best = read_json(root / "benchmark.json")["summary"]["best_by_benchmark"]
+        print(f"基准最佳 {best['strategy_id']}（Gen {best['generation']}），主基准胜率 {best['win_rate']:.2%}，"
+              f"95% CI [{best['win_rate_ci95_low']:.2%}, {best['win_rate_ci95_high']:.2%}]。\n{root.resolve() / 'benchmark.json'}")
     if llm:
         usage = read_json(root / "llm_usage.json")
         print(f"请求 {usage['total_requests']} 次，累计 {usage['total_tokens']} Token。{root.resolve() / 'llm_usage.json'}")

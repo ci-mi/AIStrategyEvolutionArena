@@ -20,7 +20,9 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
-from .common import BASELINES, ROOT, read_json, schema, write_json
+from .benchmark import DEFAULT_BENCHMARK_SEED
+from .common import BASELINES, ROOT, read_json, schema, validator, write_json
+from .rules_defaults import validate_rules_semantics
 from .llm_client import redact
 from .llm_config import dotenv, load_config
 from .tournament import DEFAULT_ENGINE
@@ -185,13 +187,8 @@ def rules_for(value):
             require(type(setting) is bool, f"{key} 需要布尔值")
         else:
             integer(setting, field["minimum"], field["maximum"], key)
-    # The engine applies these four semantic constraints after schema validation.
-    for low, default_low, high, default_high in (
-            ("initial_units_per_faction", 6, "max_units_per_faction", 24),
-            ("initial_energy", 60, "max_energy", 150),
-            ("child_initial_energy", 45, "reproduce_cost", 55),
-            ("child_initial_energy", 45, "max_energy", 150)):
-        require(value.get(low, default_low) <= value.get(high, default_high), f"{low} 不能超过 {high}")
+    errors = validate_rules_semantics(value)
+    require(not errors, "，".join(errors))
     return value
 
 
@@ -286,6 +283,17 @@ class StudioJobManager:
         if stats["summary"]["completed_generations"] != stats["config"]["generations"]:
             return {}
         result = {"stats_url": url}
+        benchmark = directory / "benchmark.json"
+        benchmark_url = self._artifact(benchmark)
+        if benchmark_url:
+            try:
+                report = read_json(benchmark)
+                if (validator("benchmark_report").is_valid(report)
+                        and all(report[k] == stats[k] for k in ("run_id", "created_at", "engine_version"))
+                        and report["summary"]["completed_generations"] == len(stats["generations"])):
+                    result["benchmark_url"] = benchmark_url
+            except (OSError, ValueError):
+                pass  # An incomplete optional report must not hide a valid run.
         relative = stats["generations"][-1].get("representative_replay")
         if isinstance(relative, str):
             path = directory / relative
@@ -402,7 +410,8 @@ class StudioJobManager:
                 raise StudioError(503, "引擎尚未构建")
             evolution = kind == "evolution"
             allowed = ({"mutator", "strategies", "generations", "seeds_per_generation", "evolution_seed", "elite_count",
-                        "factions_per_match", "run_id", "rules_params", "llm_base_url", "llm_model"} if evolution
+                        "bench_seeds", "bench_seed", "hall_size", "factions_per_match", "run_id", "rules_params",
+                        "llm_base_url", "llm_model"} if evolution
                        else {"strategies", "seed", "rules_params"})
             require(set(body) <= allowed, "请求包含不支持的字段")
             encoded = json.dumps(body, ensure_ascii=False)
@@ -427,12 +436,16 @@ class StudioJobManager:
                         and public_component(run_id) and run_id.lower() != "studio_matches", "运行名无效")
                 directory = self.runs_dir / run_id
                 total = integer(body.get("generations"), 1, 100, "代数")
-                seeds = integer(body.get("seeds_per_generation"), 1, 50, "每代种子数")
+                seeds = integer(body.get("seeds_per_generation"), 1, 200, "每代种子数")
+                bench_seeds = integer(body.get("bench_seeds", 0), 0, 200, "基准种子数")
+                bench_seed = integer(body.get("bench_seed", DEFAULT_BENCHMARK_SEED), 0, 2**64-1, "基准种子")
+                hall_size = integer(body.get("hall_size", 8), 0, 32, "名人堂容量")
                 elite = integer(body.get("elite_count"), 1, len(paths), "精英数")
                 factions = integer(body.get("factions_per_match", min(3, len(paths))), 2, min(6, len(paths)), "每局阵营数")
                 argv = [sys.executable, "-B", "-m", "evolver", *self._llm_args(body, env),
                         "--out-dir", directory, "--run-id", run_id, "--engine-bin", self.engine,
                         "--generations", str(total), "--seeds-per-gen", str(seeds), "--elite-count", str(elite),
+                        "--bench-seeds", str(bench_seeds), "--bench-seed", str(bench_seed), "--hall-size", str(hall_size),
                         "--factions-per-match", str(factions), "--evolution-seed", str(seed), "--init-strategies", *paths]
                 if self.env_file:
                     argv.extend(["--env-file", self.env_file])

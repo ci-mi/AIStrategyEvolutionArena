@@ -277,7 +277,7 @@ export function studioView(loadURL) {
         }
         const payload = {mutator: fields.mutator.value, strategies: evoPicker.selected(),
             generations: fields.generations.valueAsNumber, seeds_per_generation: fields.seeds_per_generation.valueAsNumber,
-            elite_count: fields.elite_count.valueAsNumber, rules_params: {max_ticks}};
+            bench_seeds: fields.bench_seeds.valueAsNumber, elite_count: fields.elite_count.valueAsNumber, rules_params: {max_ticks}};
         if (fields.run_id.value) payload.run_id = fields.run_id.value;
         return withSeed(payload, 'evolution_seed', fields.evolution_seed.value);
     }

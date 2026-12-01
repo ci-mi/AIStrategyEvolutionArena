@@ -1,0 +1,47 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Validate JSON contracts
+        run: python tools/validate_contracts.py
+
+      - name: Build the Release engine and run CTest
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath
+          if (!$vs) { throw 'Visual C++ and CMake tools are required' }
+          $tools = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake"
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $cmake = "$tools\CMake\bin\cmake.exe"
+          & $cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_MAKE_PROGRAM=$tools\Ninja\ninja.exe" "-DPython3_EXECUTABLE=$python" &&
+            & $cmake --build engine/build &&
+            & "$tools\CMake\bin\ctest.exe" --test-dir engine/build --output-on-failure
+          exit $LASTEXITCODE
+
+      - name: Test the Python evolver
+        run: python -B -m pytest evolver/tests
+
+      - name: Test the viewer
+        run: node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs

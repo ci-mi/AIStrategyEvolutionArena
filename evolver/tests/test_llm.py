@@ -111,7 +111,7 @@ def run_cli(tmp_path, monkeypatch, capsys, reply, mode, generations, seeds, *ext
     root = tmp_path / "run"
     with endpoint(lambda p, n: reply(p, n, secret), secret) as (url, requests):
         code = main(["--mutator", mode, "--env-file", str(env), "--llm-base-url", url, "--llm-model", "mock",
-                     "--out-dir", str(root), "--run-id", "mock", "--generations", str(generations),
+                     "--out-dir", str(root), "--run-id", "mock", "--bench-seeds", "0", "--generations", str(generations),
                      "--seeds-per-gen", str(seeds), "--max-retries", "1", "--llm-http-retries", "0",
                      "--rules-param", "max_ticks=10", *extra])
     output = capsys.readouterr()

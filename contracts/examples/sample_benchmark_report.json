@@ -1,0 +1,424 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "sample_bench_run",
+  "created_at": "1970-01-01T00:00:00Z",
+  "engine_version": "arena_sim 0.1.0",
+  "benchmark_seed": 20260808,
+  "config": {
+    "seeds_per_matchup": 8,
+    "benchmark_seeds": [
+      831031019729586977,
+      15461557645667858724,
+      16425950145686332995,
+      1611897257288644,
+      14490496511454910433,
+      2593546690872398935,
+      15662775981413627208,
+      8860776570481239703
+    ],
+    "factions_per_match": 3,
+    "primary_suite": "ffa_baselines",
+    "hall_of_fame_capacity": 8,
+    "baselines": [
+      {
+        "strategy_id": "miner_coop_v1",
+        "strategy_name": "协作采集流",
+        "source_path": "contracts/examples/miner_coop.json",
+        "sha256": "f06e10c5899b06b9ae5e6bd35e4a39cd672fb6ea1dff4cf0c709c732ddcbe765"
+      },
+      {
+        "strategy_id": "raider_aggro_v1",
+        "strategy_name": "激进掠夺流",
+        "source_path": "contracts/examples/raider_aggro.json",
+        "sha256": "03654b6470eb60ef2430072932a31a33228d0b785d17cb89f0cbe9d33afa90c3"
+      },
+      {
+        "strategy_id": "nomad_scout_v1",
+        "strategy_name": "游走诱饵流",
+        "source_path": "contracts/examples/nomad_scout.json",
+        "sha256": "dd837713b493271fcca534de1d5ce7a0e89c51443bc0a5f6d6c2d305d3d082a2"
+      }
+    ],
+    "rules_params": {
+      "max_ticks": 200
+    }
+  },
+  "generations": [
+    {
+      "generation": 0,
+      "champion_id": "miner_coop_v1",
+      "champion_name": "协作采集流",
+      "champion_path": "gen_000/strategies/slot_00.json",
+      "champion_slot": 0,
+      "champion_sha256": "f06e10c5899b06b9ae5e6bd35e4a39cd672fb6ea1dff4cf0c709c732ddcbe765",
+      "primary_metrics": {
+        "matches": 24,
+        "wins": 12,
+        "ties": 2,
+        "losses": 10,
+        "win_rate": 0.5,
+        "win_rate_ci95_low": 0.3143,
+        "win_rate_ci95_high": 0.6857,
+        "avg_score": 412.5,
+        "avg_rank": 1.67,
+        "cached": false
+      },
+      "vs_baselines_duel": {
+        "aggregate": {
+          "matches": 24,
+          "wins": 14,
+          "ties": 1,
+          "losses": 9,
+          "win_rate": 0.5833,
+          "win_rate_ci95_low": 0.3883,
+          "win_rate_ci95_high": 0.7553,
+          "avg_score": 618.25,
+          "avg_rank": 1.42,
+          "cached": false
+        },
+        "by_opponent": [
+          {
+            "opponent_id": "miner_coop_v1",
+            "opponent_name": "协作采集流",
+            "stats": {
+              "matches": 8,
+              "wins": 4,
+              "ties": 1,
+              "losses": 3,
+              "win_rate": 0.5,
+              "win_rate_ci95_low": 0.2152,
+              "win_rate_ci95_high": 0.7848,
+              "avg_score": 560.0,
+              "avg_rank": 1.38,
+              "cached": false
+            }
+          },
+          {
+            "opponent_id": "raider_aggro_v1",
+            "opponent_name": "激进掠夺流",
+            "stats": {
+              "matches": 8,
+              "wins": 3,
+              "ties": 1,
+              "losses": 4,
+              "win_rate": 0.375,
+              "win_rate_ci95_low": 0.1368,
+              "win_rate_ci95_high": 0.6943,
+              "avg_score": 480.5,
+              "avg_rank": 1.63,
+              "cached": false
+            }
+          },
+          {
+            "opponent_id": "nomad_scout_v1",
+            "opponent_name": "游走诱饵流",
+            "stats": {
+              "matches": 8,
+              "wins": 7,
+              "ties": 0,
+              "losses": 1,
+              "win_rate": 0.875,
+              "win_rate_ci95_low": 0.5291,
+              "win_rate_ci95_high": 0.9776,
+              "avg_score": 814.25,
+              "avg_rank": 1.13,
+              "cached": false
+            }
+          }
+        ]
+      },
+      "vs_baselines_ffa": {
+        "factions_per_match": 3,
+        "aggregate": {
+          "matches": 24,
+          "wins": 12,
+          "ties": 2,
+          "losses": 10,
+          "win_rate": 0.5,
+          "win_rate_ci95_low": 0.3143,
+          "win_rate_ci95_high": 0.6857,
+          "avg_score": 412.5,
+          "avg_rank": 1.67,
+          "cached": false
+        },
+        "by_lineup": [
+          {
+            "opponent_ids": ["miner_coop_v1", "raider_aggro_v1"],
+            "stats": {
+              "matches": 8,
+              "wins": 3,
+              "ties": 1,
+              "losses": 4,
+              "win_rate": 0.375,
+              "win_rate_ci95_low": 0.1368,
+              "win_rate_ci95_high": 0.6943,
+              "avg_score": 350.0,
+              "avg_rank": 1.88,
+              "cached": false
+            }
+          },
+          {
+            "opponent_ids": ["miner_coop_v1", "nomad_scout_v1"],
+            "stats": {
+              "matches": 8,
+              "wins": 4,
+              "ties": 1,
+              "losses": 3,
+              "win_rate": 0.5,
+              "win_rate_ci95_low": 0.2152,
+              "win_rate_ci95_high": 0.7848,
+              "avg_score": 415.0,
+              "avg_rank": 1.63,
+              "cached": false
+            }
+          },
+          {
+            "opponent_ids": ["raider_aggro_v1", "nomad_scout_v1"],
+            "stats": {
+              "matches": 8,
+              "wins": 5,
+              "ties": 0,
+              "losses": 3,
+              "win_rate": 0.625,
+              "win_rate_ci95_low": 0.3057,
+              "win_rate_ci95_high": 0.8632,
+              "avg_score": 472.5,
+              "avg_rank": 1.5,
+              "cached": false
+            }
+          }
+        ]
+      },
+      "vs_hall_of_fame": null
+    },
+    {
+      "generation": 1,
+      "champion_id": "s1_g01",
+      "champion_name": "稳健采集反击流",
+      "champion_path": "gen_001/strategies/slot_01.json",
+      "champion_slot": 1,
+      "champion_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "primary_metrics": {
+        "matches": 24,
+        "wins": 15,
+        "ties": 1,
+        "losses": 8,
+        "win_rate": 0.625,
+        "win_rate_ci95_low": 0.4271,
+        "win_rate_ci95_high": 0.7884,
+        "avg_score": 496.75,
+        "avg_rank": 1.46,
+        "cached": false
+      },
+      "vs_baselines_duel": {
+        "aggregate": {
+          "matches": 24,
+          "wins": 18,
+          "ties": 0,
+          "losses": 6,
+          "win_rate": 0.75,
+          "win_rate_ci95_low": 0.551,
+          "win_rate_ci95_high": 0.88,
+          "avg_score": 710.0,
+          "avg_rank": 1.25,
+          "cached": false
+        },
+        "by_opponent": [
+          {
+            "opponent_id": "miner_coop_v1",
+            "opponent_name": "协作采集流",
+            "stats": {
+              "matches": 8,
+              "wins": 6,
+              "ties": 0,
+              "losses": 2,
+              "win_rate": 0.75,
+              "win_rate_ci95_low": 0.4093,
+              "win_rate_ci95_high": 0.9285,
+              "avg_score": 680.0,
+              "avg_rank": 1.25,
+              "cached": false
+            }
+          },
+          {
+            "opponent_id": "raider_aggro_v1",
+            "opponent_name": "激进掠夺流",
+            "stats": {
+              "matches": 8,
+              "wins": 5,
+              "ties": 0,
+              "losses": 3,
+              "win_rate": 0.625,
+              "win_rate_ci95_low": 0.3057,
+              "win_rate_ci95_high": 0.8632,
+              "avg_score": 610.0,
+              "avg_rank": 1.38,
+              "cached": false
+            }
+          },
+          {
+            "opponent_id": "nomad_scout_v1",
+            "opponent_name": "游走诱饵流",
+            "stats": {
+              "matches": 8,
+              "wins": 7,
+              "ties": 0,
+              "losses": 1,
+              "win_rate": 0.875,
+              "win_rate_ci95_low": 0.5291,
+              "win_rate_ci95_high": 0.9776,
+              "avg_score": 840.0,
+              "avg_rank": 1.13,
+              "cached": false
+            }
+          }
+        ]
+      },
+      "vs_baselines_ffa": {
+        "factions_per_match": 3,
+        "aggregate": {
+          "matches": 24,
+          "wins": 15,
+          "ties": 1,
+          "losses": 8,
+          "win_rate": 0.625,
+          "win_rate_ci95_low": 0.4271,
+          "win_rate_ci95_high": 0.7884,
+          "avg_score": 496.75,
+          "avg_rank": 1.46,
+          "cached": false
+        },
+        "by_lineup": [
+          {
+            "opponent_ids": ["miner_coop_v1", "raider_aggro_v1"],
+            "stats": {
+              "matches": 8,
+              "wins": 4,
+              "ties": 1,
+              "losses": 3,
+              "win_rate": 0.5,
+              "win_rate_ci95_low": 0.2152,
+              "win_rate_ci95_high": 0.7848,
+              "avg_score": 430.25,
+              "avg_rank": 1.63,
+              "cached": false
+            }
+          },
+          {
+            "opponent_ids": ["miner_coop_v1", "nomad_scout_v1"],
+            "stats": {
+              "matches": 8,
+              "wins": 5,
+              "ties": 0,
+              "losses": 3,
+              "win_rate": 0.625,
+              "win_rate_ci95_low": 0.3057,
+              "win_rate_ci95_high": 0.8632,
+              "avg_score": 500.0,
+              "avg_rank": 1.5,
+              "cached": false
+            }
+          },
+          {
+            "opponent_ids": ["raider_aggro_v1", "nomad_scout_v1"],
+            "stats": {
+              "matches": 8,
+              "wins": 6,
+              "ties": 0,
+              "losses": 2,
+              "win_rate": 0.75,
+              "win_rate_ci95_low": 0.4093,
+              "win_rate_ci95_high": 0.9285,
+              "avg_score": 560.0,
+              "avg_rank": 1.25,
+              "cached": false
+            }
+          }
+        ]
+      },
+      "vs_hall_of_fame": {
+        "aggregate": {
+          "matches": 8,
+          "wins": 6,
+          "ties": 0,
+          "losses": 2,
+          "win_rate": 0.75,
+          "win_rate_ci95_low": 0.4093,
+          "win_rate_ci95_high": 0.9285,
+          "avg_score": 680.0,
+          "avg_rank": 1.25,
+          "cached": true
+        },
+        "by_opponent": [
+          {
+            "inducted_generation": 0,
+            "strategy_id": "miner_coop_v1",
+            "strategy_name": "协作采集流",
+            "stats": {
+              "matches": 8,
+              "wins": 6,
+              "ties": 0,
+              "losses": 2,
+              "win_rate": 0.75,
+              "win_rate_ci95_low": 0.4093,
+              "win_rate_ci95_high": 0.9285,
+              "avg_score": 680.0,
+              "avg_rank": 1.25,
+              "cached": true
+            }
+          }
+        ],
+        "regression_alerts": []
+      }
+    }
+  ],
+  "hall_of_fame": [
+    {
+      "inducted_generation": 0,
+      "strategy_id": "miner_coop_v1",
+      "strategy_name": "协作采集流",
+      "strategy_path": "gen_000/strategies/slot_00.json",
+      "strategy_sha256": "f06e10c5899b06b9ae5e6bd35e4a39cd672fb6ea1dff4cf0c709c732ddcbe765",
+      "primary_win_rate": 0.5,
+      "primary_avg_score": 412.5
+    },
+    {
+      "inducted_generation": 1,
+      "strategy_id": "s1_g01",
+      "strategy_name": "稳健采集反击流",
+      "strategy_path": "gen_001/strategies/slot_01.json",
+      "strategy_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "primary_win_rate": 0.625,
+      "primary_avg_score": 496.75
+    }
+  ],
+  "summary": {
+    "completed_generations": 2,
+    "total_benchmark_matches": 96,
+    "cached_matchups": 1,
+    "best_by_benchmark": {
+      "generation": 1,
+      "strategy_id": "s1_g01",
+      "strategy_name": "稳健采集反击流",
+      "strategy_path": "gen_001/strategies/slot_01.json",
+      "lineage_slot": 1,
+      "win_rate": 0.625,
+      "win_rate_ci95_low": 0.4271,
+      "win_rate_ci95_high": 0.7884,
+      "avg_score": 496.75
+    },
+    "final_champion_benchmark": {
+      "generation": 1,
+      "strategy_id": "s1_g01",
+      "strategy_name": "稳健采集反击流",
+      "strategy_path": "gen_001/strategies/slot_01.json",
+      "lineage_slot": 1,
+      "win_rate": 0.625,
+      "win_rate_ci95_low": 0.4271,
+      "win_rate_ci95_high": 0.7884,
+      "avg_score": 496.75
+    },
+    "monotonic_gain": 0.125,
+    "cycle_alert_generations": []
+  }
+}

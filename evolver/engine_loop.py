@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from datetime import datetime, timezone
 
+from .benchmark import Benchmark, DEFAULT_BENCHMARK_SEED
 from .common import BASELINES, read_json, validator, write_json, write_text
 from .reporter import build_report, markdown, rank_key, rule_diff
 from .strategist import MutationContext, RandomMutator, available_id
@@ -106,7 +107,12 @@ def champion(generation, row):
 
 def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_replays=True,
         preflight=True, strategist=None, mutator_mode: str = "random", llm_model: str | None = None,
-        created_at: str | None = None):
+        created_at: str | None = None, bench_seeds: int = 0,
+        bench_seed: int = DEFAULT_BENCHMARK_SEED, hall_size: int = 8):
+    for name, value, maximum in (("bench_seeds", bench_seeds, 500), ("bench_seed", bench_seed, 2**64-1),
+                                 ("hall_size", hall_size, 32)):
+        if type(value) is not int or not 0 <= value <= maximum:
+            raise ValueError(f"{name} 须为 0..{maximum} 的整数")
     if mutator_mode not in ("random", "llm", "hybrid"):
         raise ValueError("未知演化模式")
     config = dict(config)
@@ -150,6 +156,9 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
     stats = dict(schema_version="1.0.0", run_id=run_id, created_at=created_at,
                  engine_version="sha256-" + hashlib.sha256(engine.read_bytes()).hexdigest()[:32],
                  mutator_mode=mutator_mode, evolution_seed=seed, config=config, generations=[], summary=summary)
+    benchmark = None
+    if bench_seeds:
+        benchmark = Benchmark(engine, root, config, bench_seed, bench_seeds, hall_size, workers, preflight)
     best_key = None
     for gen in range(config["generations"]):
         dirname = f"gen_{gen:03d}"
@@ -191,9 +200,10 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         if hasattr(strategist, "checkpoint"):
             strategist.checkpoint()
         write_json(root / "generation_stats.json", stats)
+        if benchmark:
+            benchmark.checkpoint(stats, leader, population[leader["lineage_slot"]])
         if gen + 1 < config["generations"]:
-            if mutator_mode != "random":
-                report = dict(report, rules_params=config["rules_params"])
+            report = dict(report, rules_params=config["rules_params"])
             population, origins, mutations = breed(population, report, strategist, seed, gen + 1,
                                                    config["elite_count"], config["max_retries"], gate)
     return stats

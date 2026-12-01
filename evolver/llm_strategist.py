@@ -1,11 +1,11 @@
 """Report-driven proposals and per-generation transport audit."""
 import json
 import re
-from functools import lru_cache
 from pathlib import Path
 
 from .common import schema, write_json
 from .llm_client import redact
+from .rules_defaults import resolved_rules_params
 from .strategist import BaseStrategist, Proposal, RandomMutator, available_id
 from .validator import _keys, _number
 
@@ -14,8 +14,8 @@ def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-@lru_cache
-def system_prompt():
+def system_prompt(rules_params=None):
+    p = resolved_rules_params(rules_params)
     defs = schema("strategy")["$defs"]
     enums = [key + "=" + "|".join(spec["enum"]) for key, spec in defs.items() if "enum" in spec]
     actions = []
@@ -27,9 +27,11 @@ def system_prompt():
             fields.append(f"{name}{optional}={value}")
         actions.append(",".join(fields))
     return "\n".join([
-        "你是竞技场策略师。默认每 Tick 代谢1，新生当 Tick 豁免。移动/采集/攻击/广播分别耗2/2/4/2，"
-        "能量达100可繁殖，成功耗55。击杀赏金20分给攻击者，仅存活者到账；尸体掉落受击前能量一半，"
-        "上限30且受格容量限制。公开广播敌我均能听见。终分=存活数×100+总存活能量+击杀×30+总采集量整除10"
+        f"你是竞技场策略师。每 Tick 代谢{p['upkeep_cost']}，新生当 Tick 豁免。"
+        f"移动/采集/攻击/广播分别耗{p['move_cost']}/{p['harvest_cost']}/{p['attack_cost']}/{p['broadcast_cost']}，"
+        f"能量达{p['reproduce_threshold']}可繁殖，成功耗{p['reproduce_cost']}。"
+        f"击杀赏金{p['kill_bounty']}分给攻击者，仅存活者到账；尸体掉落受击前能量一半，"
+        f"上限{p['corpse_drop_max']}且受格容量限制。公开广播敌我均能听见。终分=存活数×100+总存活能量+击杀×30+总采集量整除10"
         "+淘汰终局存活奖励500。优先级最高的可行规则按权重抽取。以本局参数覆盖默认值。",
         "规则1..32条，id 唯一且禁用 __newborn__/__fallback_idle__，priority 0..100，weight 1..100，"
         "conditions 至多8个 {metric,op,value}，value 为 -1000..10000 整数。对象禁止额外字段。",
@@ -69,7 +71,7 @@ def messages_for(ctx):
             lines.append(f"{rule['id']} {rule['priority']} {rule['weight']} [{conditions}] {' '.join(action_fields)}")
     if ctx.attempt > 1 and ctx.previous_errors:
         lines.extend(["previous_errors 逐条定向修复：", *ctx.previous_errors])
-    return [dict(role="system", content=system_prompt()), dict(role="user", content="\n".join(lines))]
+    return [dict(role="system", content=system_prompt(ctx.report.get("rules_params"))), dict(role="user", content="\n".join(lines))]
 
 
 def extract(text):

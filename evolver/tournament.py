@@ -93,15 +93,28 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
     with TemporaryDirectory(prefix=".matches-", dir=root) as work:
         scratch = Path(work)
 
-        def play(index_job):
-            index, (seed, slots) = index_job
+        def match_config(index, seed, slots):
             config = scratch / f"match_{index}_seed_{seed}.json"
             write_json(config, {"schema_version": "1.0.0", "seed": seed, "rules_params": params,
                                 "factions": [{"strategy_path": str((root / paths[s]).resolve()),
                                               "color_hint": PALETTE[s % len(PALETTE)]} for s in slots]})
+            return config
+
+        if preflight:
+            validated = set()
+            for index, (seed, slots) in enumerate(schedule):
+                if slots not in validated:
+                    config = match_config(index, seed, slots)
+                    try:
+                        invoke(engine, config, "--validate-only")
+                    except ValueError as exc:
+                        raise ValueError(f"preflight match {index}, seed {seed}, slots {slots}: {exc}") from exc
+                    validated.add(slots)
+
+        def play(index_job):
+            index, (seed, slots) = index_job
+            config = match_config(index, seed, slots)
             try:
-                if preflight:
-                    invoke(engine, config, "--validate-only")
                 if replay is not None and index == 0:
                     recording, summary_file = scratch / "match.jsonl", scratch / "summary.json"
                     invoke(engine, config, "--replay-out", recording, "--summary-out", summary_file)

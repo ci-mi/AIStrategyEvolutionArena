@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from random import Random
 
 from .common import schema
+from .rules_defaults import metric_range
 
 
 @dataclass
@@ -38,25 +39,17 @@ def _enum(name):
     return schema("strategy")["$defs"][name]["enum"]
 
 
-def _threshold(metric):
-    if metric.endswith("_DIST"):
-        return 1, 20
-    if "ENERGY" in metric:
-        return 0, 150
-    if metric in ("CELL_RESOURCE", "MAX_VISIBLE_RESOURCE"):
-        return 0, 100
-    return (0, 400) if metric == "TICK" else (0, 10)
-
-
 def _adjust(rng, old, low, high, step):
+    if low == high:
+        return low
     center = min(high, max(low, old))
     return rng.choice([v for v in range(max(low, center-step), min(high, center+step)+1) if v != old])
 
 
-def _condition(rng):
+def _condition(rng, params):
     metric = rng.choice(_enum("metric"))
     return {"metric": metric, "op": rng.choice(_enum("operator")),
-            "value": rng.randint(*_threshold(metric))}
+            "value": rng.randint(*metric_range(metric, params))}
 
 
 def _action(rng, old=None):
@@ -87,6 +80,7 @@ def available_id(stem, unavailable):
 class RandomMutator(BaseStrategist):
     def propose(self, context):
         parent, rng = context.parent, context.rng
+        params = context.report.get("rules_params")
         child = deepcopy(parent)
         rules = child["rules"]
         parents = [parent["id"]]
@@ -130,7 +124,7 @@ class RandomMutator(BaseStrategist):
                 key = rng.choice(["weight", "priority"])
                 rule[key] = _adjust(rng, rule[key], int(key == "weight"), 100, 10)
             elif op == "添加条件":
-                conditions.append(_condition(rng))
+                conditions.append(_condition(rng, params))
             elif op == "删除条件":
                 conditions.pop(rng.randrange(len(conditions)))
             else:
@@ -138,7 +132,7 @@ class RandomMutator(BaseStrategist):
                 if rng.randrange(2):
                     cond["op"] = rng.choice([v for v in _enum("operator") if v != cond["op"]])
                 else:
-                    low, high = _threshold(cond["metric"])
+                    low, high = metric_range(cond["metric"], params)
                     cond["value"] = _adjust(rng, cond["value"], low, high, 5)
             touched.add(rule["id"])
             notes.append(f"{op}（{rule['id']}）")

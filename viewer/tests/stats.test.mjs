@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {parseStats, lineageSeries} from '../src/stats_parser.js';
+import {parseStats, parseBenchmark, lineageSeries} from '../src/stats_parser.js';
 import {buildEvolutionReport} from '../src/report_export.js';
 import {ruleDiff,conditionDiff} from '../src/rule_diff.js';
 
@@ -81,4 +81,33 @@ test('中文报告保留各代完整排行、冠军、血缘、理由和当前�
     const absent = buildEvolutionReport(stats,1,row.lineage_slot,{manual:true,note:'缺少基准文件'});
     assert.match(absent,/缺少基准文件/);
     assert(!absent.includes('### 修改'));
+});
+
+const benchmarkSchema = JSON.parse(read('benchmark_report.schema.json'));
+const benchmarkSample = read('examples/sample_benchmark_report.json');
+
+test('读取固定基准契约样例及精确 uint64 上界', () => {
+    const report = parseBenchmark(benchmarkSample, benchmarkSchema);
+    assert.equal(report.generations[0].vs_hall_of_fame, null);
+    assert.equal(report.generations[0].vs_baselines_ffa.by_lineup.length, 3);
+    const replaceSeed = seed => benchmarkSample.replace('"benchmark_seed": 20260808', '"benchmark_seed": ' + seed);
+    parseBenchmark(replaceSeed('18446744073709551615'), benchmarkSchema);
+    assert.throws(() => parseBenchmark(replaceSeed('18446744073709551616'), benchmarkSchema));
+    assert.throws(() => parseBenchmark(benchmarkSample, benchmarkSchema, parse(sample)), /运行不符/);
+});
+
+for (const [name, change] of [
+    ['未知属性', r => r.generations[0].vs_baselines_ffa.extra = true],
+    ['非法可空分支', r => r.generations[0].vs_hall_of_fame = []],
+    ['缺少缓存标记', r => delete r.generations[0].vs_baselines_duel.by_opponent[0].stats.cached],
+    ['区间越界', r => r.generations[0].vs_baselines_duel.by_opponent[0].stats.win_rate_ci95_high = 1.1],
+    ['区间反序', r => r.generations[0].vs_baselines_duel.by_opponent[0].stats.win_rate_ci95_low = .95],
+    ['胜平负总数', r => r.generations[0].vs_baselines_duel.by_opponent[0].stats.matches++],
+    ['主基准与赛制不符', r => r.generations[0].vs_baselines_ffa = null],
+    ['名人堂告警代数不符', r => r.summary.cycle_alert_generations.push(99)],
+    ['主指标不符', r => r.generations[0].primary_metrics.avg_score++],
+]) test('固定基准拒绝' + name, () => {
+    const data = JSON.parse(benchmarkSample);
+    change(data);
+    assert.throws(() => parseBenchmark(JSON.stringify(data), benchmarkSchema));
 });

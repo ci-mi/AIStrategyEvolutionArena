@@ -1,17 +1,22 @@
 import {schemaValidator} from './parser.js';
 
-export function parseStats(text, schema) {
-    let stats, numericSource;
+function parseContract(text, schema, label) {
+    let data, numericSource;
     const source = text.replace(/^\uFEFF/, '');
     try {
-        stats = JSON.parse(source);
+        data = JSON.parse(source);
         // Retain exact integer spellings on runtimes without reviver context (Node 18).
         const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
         numericSource = JSON.parse(source.replace(tokens, token => token.startsWith('"') ? token : JSON.stringify(token)));
     } catch {
-        throw Error('统计 JSON 格式损坏');
+        throw Error(label + ' JSON 格式损坏');
     }
-    schemaValidator(schema)(stats, '统计', numericSource);
+    schemaValidator(schema)(data, label, numericSource);
+    return data;
+}
+
+export function parseStats(text, schema) {
+    const stats = parseContract(text, schema, '统计');
     const {generations, config, summary} = stats;
     const size = config.population_size;
     if (config.elite_count > size || config.factions_per_match > size) throw Error('精英或参赛流派数超过种群大小');
@@ -33,6 +38,46 @@ export function parseStats(text, schema) {
     }
     if (matches !== summary.total_matches) throw Error('总对局数与分代记录不符');
     return stats;
+}
+
+export function parseBenchmark(text, schema, stats) {
+    // The two disjoint null/object unions are equivalent to a nullable object.
+    // The shared validator already supports that form, retaining exact uint64 tokens.
+    const generation = schema.$defs.generation_benchmark;
+    const properties = {...generation.properties};
+    for (const key of ['vs_baselines_ffa', 'vs_hall_of_fame']) {
+        const object = properties[key].oneOf.find(branch => branch.type === 'object');
+        properties[key] = {...object, type: ['null', 'object']};
+    }
+    const contract = {...schema, $defs: {...schema.$defs, generation_benchmark: {...generation, properties}}};
+    const report = parseContract(text, contract, '固定基准');
+    const {config, generations, summary} = report;
+    if (config.benchmark_seeds.length !== config.seeds_per_matchup ||
+        generations.length !== summary.completed_generations || report.hall_of_fame.length > config.hall_of_fame_capacity)
+        throw Error('基准报告的种子数、代数或名人堂容量不符');
+    if (stats && (['run_id','engine_version','created_at'].some(k => stats[k] !== report[k]) ||
+        config.factions_per_match !== stats.config.factions_per_match || generations.length > stats.generations.length))
+        throw Error('固定基准与当前演化运行不符');
+    for (const [i,g] of generations.entries()) {
+        const ffa = config.factions_per_match >= 3;
+        const leader = stats?.generations[i].standings[0];
+        if (i !== g.generation || (leader && (g.champion_id !== leader.strategy_id || g.champion_slot !== leader.lineage_slot)) ||
+            ffa !== Boolean(g.vs_baselines_ffa) || config.primary_suite !== (ffa ? 'ffa_baselines' : 'duel_baselines'))
+            throw Error('基准代数、冠军或主赛制不符');
+        const primary = (g.vs_baselines_ffa ?? g.vs_baselines_duel).aggregate;
+        if (Object.keys(primary).some(k => primary[k] !== g.primary_metrics[k])) throw Error('主基准指标不符');
+        for (const suite of [g.vs_baselines_duel, g.vs_baselines_ffa, g.vs_hall_of_fame].filter(Boolean)) {
+            for (const m of [suite.aggregate, ...(suite.by_opponent ?? suite.by_lineup).map(r => r.stats)]) {
+                if (m.matches !== m.wins + m.ties + m.losses ||
+                    m.win_rate_ci95_low > m.win_rate || m.win_rate > m.win_rate_ci95_high)
+                    throw Error('基准胜平负或置信区间不符');
+            }
+        }
+    }
+    const alerts = generations.filter(g => g.vs_hall_of_fame?.regression_alerts.length).map(g => g.generation);
+    if (alerts.length !== summary.cycle_alert_generations.length ||
+        alerts.some((g,i) => g !== summary.cycle_alert_generations[i])) throw Error('名人堂告警代数不符');
+    return report;
 }
 
 export const metricNames = {

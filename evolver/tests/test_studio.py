@@ -137,7 +137,8 @@ def test_origin_host_and_sensitive_fields(studio):
     ("matches", match(rules_params={"other": 1})), ("matches", match(strategies=BASE[:1])),
     ("matches", match(strategies=["../.env", BASE[0]])),
     ("evolutions", evolution(run_id="../no")), ("evolutions", evolution(generations=101)),
-    ("evolutions", evolution(seeds_per_generation=51)), ("evolutions", evolution(elite_count=4)),
+    ("evolutions", evolution(bench_seeds=201)), ("evolutions", evolution(bench_seed=2**64)),
+    ("evolutions", evolution(hall_size=33)), ("evolutions", evolution(seeds_per_generation=201)), ("evolutions", evolution(elite_count=4)),
     ("evolutions", evolution(mutator="llm")), ("evolutions", evolution(mutator="hybrid")),
     ("evolutions", evolution(mutator="llm", llm_base_url="https://other.invalid/v1", llm_model="model"))
 ])
@@ -180,6 +181,22 @@ def test_real_evolution(studio, monkeypatch, mode):
             discovered = client.json("/api/capabilities")["strategies"]
             generated = next(s for s in discovered if s["path"].endswith("/strategies/slot_00.json"))
             client.wait(client.json("/api/matches", match(strategies=[generated["path"], BASE[1]]), status=202))
+
+
+def test_studio_benchmark_artifact(studio, tmp_path):
+    with studio() as client:
+        body = evolution(run_id="bench", bench_seeds=4, bench_seed=2**64-1, hall_size=0, generations=1,
+                         seeds_per_generation=51)
+        job = client.wait(client.json("/api/evolutions", body, status=202))
+        url = job["artifacts"]["benchmark_url"]
+        assert url == "/studio-runs/bench/benchmark.json"
+        report = client.json(url)
+        validator("benchmark_report").validate(report)
+        assert report["benchmark_seed"] == 2**64-1
+        assert report["config"]["seeds_per_matchup"] == 4 and not report["hall_of_fame"]
+        (tmp_path / "runs/bench/benchmark.json").write_text("{}", encoding="utf-8")
+        history = client.json("/api/jobs")["recent_runs"][0]["artifacts"]
+        assert "stats_url" in history and "benchmark_url" not in history
 
 
 def test_conflict_progress_cancel_and_resubmit(studio, monkeypatch):
