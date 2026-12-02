@@ -160,20 +160,22 @@ def test_mock_evolution(tmp_path, monkeypatch, capsys, mode, generations, seeds)
                        cwd=ROOT, check=True, capture_output=True)
 
 
+@pytest.mark.parametrize("protocol", ["patch","full"])
 @pytest.mark.parametrize("case", ["repair", "broken", "length", "invalid", "auth", "secret", "budget"])
-def test_fallback_and_repair(tmp_path, monkeypatch, capsys, case):
+def test_fallback_and_repair(tmp_path, monkeypatch, capsys, case, protocol):
     def reply(body, n, secret):
         if case == "auth":
             return 401, {}, {"error": secret}
         child = proposal(body)
         if case == "invalid" or case == "repair" and n % 2:
-            child["rules"][0]["priority"] = 999
+            rules = child["operations"] if protocol == "patch" else child["rules"]
+            rules[0]["priority"] = 999
         if case == "secret":
             child["rationale"] = secret
         text = "{" if case == "broken" else json.dumps(child)
         return 200, {}, completion(text, "length" if case == "length" else "stop")
     extra = ["--llm-max-total-tokens", "1"] if case == "budget" else []
-    stats, usage, requests, traces = run_cli(tmp_path, monkeypatch, capsys, reply, "llm", 3, 1, *extra)
+    stats, usage, requests, traces = run_cli(tmp_path, monkeypatch, capsys, reply, "llm", 3, 1, "--llm-protocol", protocol, *extra)
     mutations = [m for g in stats["generations"] for m in g["mutations"] if m["outcome"] != "elite_kept"]
     if case == "repair":
         assert all(m["outcome"] == "retried_accepted" for m in mutations)
@@ -192,11 +194,11 @@ def test_budget_after_first_receipt():
     messages = [{"role": "user", "content": "test"}]
     with endpoint(lambda p, n: (200, {}, completion("OK"))) as (url, requests):
         client = OpenAICompatClient(load_config({}, {"LLM_BASE_URL": url, "LLM_MODEL": "mock",
-                                                    "LLM_MAX_TOTAL_TOKENS": 128}, {}))
+                                                    "LLM_MAX_TOTAL_TOKENS": 100}, {}))
         assert client.complete(messages)[0] == "OK"
         with pytest.raises(TokenBudgetExceededError):
             client.complete(messages)
-        assert len(requests) == 1 and client.budget.spent == 65
+        assert len(requests) == 1 and client.budget.spent == 43
 
 
 def test_hybrid_explicit_slot(tmp_path, monkeypatch, capsys):

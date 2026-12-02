@@ -2,6 +2,18 @@
 
 从仓库根目录启动。需要 Python 3.10+、项目虚拟环境中的 `jsonschema` 和已经构建的 `engine/build/arena_sim.exe`（Linux/macOS 为 `arena_sim`）。演化器使用本地 JSON 契约、标准库线程池和引擎子进程。测试额外使用 `pytest`。
 
+## LLM 策略师与多臂对照
+
+模型默认使用 `--llm-protocol patch`，按顺序提交 1 至 8 个局部操作；`full` 适合在同一固定基准下比较完整策略输出。Python 指定子代 ID、代数与主父代，所有战术字段经过契约与语义门禁。每代战报的对手分差来自全部结算，死因、广播与生存曲线来自标有种子的代表性回放；关闭回放时仍可获得对手统计。
+
+`llm_usage.json` 给出分代请求、Token、耗时和估算费用（USD）。可用 `--llm-input-cost-per-1m` 与 `--llm-output-cost-per-1m` 配置每百万 Token 单价。`lineage_memory.json` 保存全部谱系经验，Prompt 使用最近五代和历史最佳。混合模式的用量只统计分配到模型的槽位。
+
+```powershell
+.\.venv\Scripts\python.exe -B -m evolver.ab_eval --include-random --protocols patch full --generations 6 --bench-seeds 16 --out-dir evolver/runs/comparison
+```
+
+不同服务或混合槽位可用 `--arms-json` 指定，每个臂需有唯一 `id` 和 `mutator`，可提供 `llm_model`、`llm_protocol`、`llm_base_url`、`api_key_env` 和混合模式的 `llm_slots`。凭据由环境变量或本机 .env 提供。报告使用相同种子、初始策略和固定对手；某类槽位在最终代无候选时，其直接基准结果为 null。
+
 ## 启动与复现
 
 ```powershell
@@ -92,6 +104,8 @@ foreach ($mode in 'retry_once','broken_json','always_invalid','duplicate_id','ex
 | LLM_TEMPERATURE | 0.7 | `--llm-temperature` |
 | LLM_MAX_TOTAL_TOKENS | 100000，0 关闭限制 | `--llm-max-total-tokens` |
 | LLM_JSON_MODE | auto | `--llm-json-mode auto/on/off` |
+| LLM_PROTOCOL | patch | `--llm-protocol patch/full` |
+| LLM_INPUT_COST_PER_1M、LLM_OUTPUT_COST_PER_1M | 0 USD / 百万 Token | `--llm-input-cost-per-1m`、`--llm-output-cost-per-1m` |
 | LLM_HTTP_RETRIES | 2 | `--llm-http-retries` |
 
 `--max-retries` 控制每个非精英槽位收到无效提案后可重试的次数。`--llm-http-retries` 独立控制单次提案的超时、连接失败、429 和临时服务错误重试。auto 遇到 400 或 422 会撤去 response_format，再次调用沿用这个选择。

@@ -137,6 +137,9 @@ def test_origin_host_and_sensitive_fields(studio):
     ("matches", match(rules_params={"other": 1})), ("matches", match(strategies=BASE[:1])),
     ("matches", match(strategies=["../.env", BASE[0]])),
     ("evolutions", evolution(run_id="../no")), ("evolutions", evolution(generations=101)),
+    ("evolutions", evolution(llm_protocol="patch")), ("evolutions", evolution(llm_slots=[0])),
+    ("evolutions", evolution(mutator="llm",llm_slots=[0])), ("evolutions", evolution(mutator="hybrid",llm_slots=[3])),
+    ("evolutions", evolution(mutator="hybrid",llm_slots=[True])), ("evolutions", evolution(mutator="llm",llm_protocol="x")),
     ("evolutions", evolution(bench_seeds=201)), ("evolutions", evolution(bench_seed=2**64)),
     ("evolutions", evolution(hall_size=33)), ("evolutions", evolution(seeds_per_generation=201)), ("evolutions", evolution(elite_count=4)),
     ("evolutions", evolution(mutator="llm")), ("evolutions", evolution(mutator="hybrid")),
@@ -171,7 +174,13 @@ def test_real_evolution(studio, monkeypatch, mode):
         with studio() as client:
             llm = client.json("/api/capabilities")["llm"]
             assert llm == dict(configured=True, model="studio-mock", base_url_host=f"http://127.0.0.1:{mock.server_port}")
-            job = client.wait(client.json("/api/evolutions", evolution(mutator=mode, run_id="demo"), status=202))
+            options = dict(llm_protocol="full",llm_slots=[0,1,2]) if mode == "hybrid" else {}
+            job = client.wait(client.json("/api/evolutions", evolution(mutator=mode, run_id="demo", **options), status=202))
+            if mode == "hybrid":
+                assert client.json(job["artifacts"]["llm_usage_url"])["protocol"] == "full"
+                assert client.json(job["artifacts"]["memory_url"])["run_id"] == "demo"
+            else:
+                assert not {"llm_usage_url","memory_url"} & job["artifacts"].keys()
             assert job["progress"] == {"completed_generations": 2, "total_generations": 2}
             stats = client.json(job["artifacts"]["stats_url"])
             validator("generation_stats").validate(stats)

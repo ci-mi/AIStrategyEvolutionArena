@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ai-strategy-arena.local/contracts/strategy.schema.json",
   "title": "StrategyGene",
-  "description": "Declarative strategy rule table for a faction in AI Strategy Evolution Arena v1.0.0.",
+  "description": "Declarative strategy rule table for a faction in AI Strategy Evolution Arena (v1.0.0 and v2.0.0).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,7 +15,8 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "1.0.0"
+      "type": "string",
+      "enum": ["1.0.0", "2.0.0"]
     },
     "id": {
       "type": "string",
@@ -56,7 +57,7 @@
       "minItems": 1,
       "maxItems": 32,
       "items": {
-        "$ref": "#/$defs/rule"
+        "$ref": "#/$defs/rule_v2"
       }
     }
   },
@@ -88,6 +89,39 @@
         "HEARD_ENEMY_SIGNAL_DANGER"
       ]
     },
+    "metric_v2": {
+      "type": "string",
+      "enum": [
+        "SELF_ENERGY",
+        "CELL_RESOURCE",
+        "TICK",
+        "FACTION_UNIT_COUNT",
+        "ADJACENT_FREE_CELLS",
+        "VISIBLE_ENEMY_COUNT",
+        "VISIBLE_ALLY_COUNT",
+        "ADJACENT_ENEMY_COUNT",
+        "ADJACENT_ALLY_COUNT",
+        "NEAREST_ENEMY_DIST",
+        "NEAREST_ENEMY_ENERGY",
+        "NEAREST_ALLY_DIST",
+        "NEAREST_RESOURCE_DIST",
+        "MAX_VISIBLE_RESOURCE",
+        "HEARD_ALLY_SIGNAL_RICH_ORE",
+        "HEARD_ALLY_SIGNAL_HELP",
+        "HEARD_ALLY_SIGNAL_RALLY",
+        "HEARD_ALLY_SIGNAL_DANGER",
+        "HEARD_ENEMY_SIGNAL_RICH_ORE",
+        "HEARD_ENEMY_SIGNAL_HELP",
+        "HEARD_ENEMY_SIGNAL_RALLY",
+        "HEARD_ENEMY_SIGNAL_DANGER",
+        "SELF_STATE",
+        "SELF_REG",
+        "NEAREST_ENEMY_DIR",
+        "NEAREST_ALLY_DIR",
+        "NEAREST_RESOURCE_DIR",
+        "NEAREST_SIGNAL_DIR"
+      ]
+    },
     "operator": {
       "type": "string",
       "enum": ["LT", "LTE", "EQ", "NEQ", "GTE", "GT"]
@@ -117,6 +151,18 @@
       "type": "string",
       "enum": ["TOWARD_ALLY_SIGNAL", "TOWARD_ENEMY_SIGNAL"]
     },
+    "follow_target": {
+      "type": "string",
+      "enum": ["NEAREST_ALLY", "LOWEST_ENERGY_ALLY", "HIGHEST_ENERGY_ALLY"]
+    },
+    "non_signal_guard_target": {
+      "type": "string",
+      "enum": ["CURRENT_CELL", "NEAREST_RESOURCE"]
+    },
+    "signal_guard_target": {
+      "type": "string",
+      "enum": ["ALLY_SIGNAL"]
+    },
     "condition": {
       "type": "object",
       "additionalProperties": false,
@@ -130,6 +176,26 @@
           "maximum": 10000
         }
       }
+    },
+    "condition_v2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "op", "value"],
+      "properties": {
+        "metric": { "$ref": "#/$defs/metric_v2" },
+        "op": { "$ref": "#/$defs/operator" },
+        "value": {
+          "type": "integer",
+          "minimum": -1000,
+          "maximum": 10000
+        }
+      }
+    },
+    "condition_group": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": { "$ref": "#/$defs/condition_v2" }
     },
     "action": {
       "oneOf": [
@@ -196,6 +262,99 @@
         }
       ]
     },
+    "action_v2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "IDLE" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "HARVEST" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "REPRODUCE" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "signal_type"],
+          "properties": {
+            "type": { "const": "BROADCAST" },
+            "signal_type": { "$ref": "#/$defs/signal_type" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "attack_target"],
+          "properties": {
+            "type": { "const": "ATTACK" },
+            "attack_target": { "$ref": "#/$defs/attack_target" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "move_target"],
+          "properties": {
+            "type": { "const": "MOVE" },
+            "move_target": { "$ref": "#/$defs/non_signal_move_target" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "move_target"],
+          "properties": {
+            "type": { "const": "MOVE" },
+            "move_target": { "$ref": "#/$defs/signal_move_target" },
+            "signal_type": { "$ref": "#/$defs/signal_type" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "follow_target"],
+          "properties": {
+            "type": { "const": "FOLLOW" },
+            "follow_target": { "$ref": "#/$defs/follow_target" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "guard_target"],
+          "properties": {
+            "type": { "const": "GUARD" },
+            "guard_target": { "$ref": "#/$defs/non_signal_guard_target" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "guard_target"],
+          "properties": {
+            "type": { "const": "GUARD" },
+            "guard_target": { "$ref": "#/$defs/signal_guard_target" },
+            "signal_type": { "$ref": "#/$defs/signal_type" }
+          }
+        }
+      ]
+    },
     "rule": {
       "type": "object",
       "additionalProperties": false,
@@ -221,6 +380,49 @@
           "items": { "$ref": "#/$defs/condition" }
         },
         "action": { "$ref": "#/$defs/action" }
+      }
+    },
+    "rule_v2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "priority", "weight", "conditions", "action"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,32}$"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "weight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "conditions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/condition_v2" }
+        },
+        "condition_groups": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/condition_group" }
+        },
+        "action": { "$ref": "#/$defs/action_v2" },
+        "set_state": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "set_reg": {
+          "type": "integer",
+          "minimum": -100,
+          "maximum": 1000
+        }
       }
     }
   }

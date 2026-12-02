@@ -235,7 +235,7 @@
         "champion_id": { "$ref": "#/$defs/strategy_id" },
         "champion_name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "champion_path": { "type": "string", "minLength": 1 },
-        "champion_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "champion_slot": { "type": "integer", "minimum": 0, "maximum": 63 },
         "champion_sha256": { "$ref": "#/$defs/sha256_hex" },
         "primary_metrics": { "$ref": "#/$defs/matchup_stats" },
         "vs_baselines_duel": {
@@ -337,7 +337,7 @@
         "strategy_id": { "$ref": "#/$defs/strategy_id" },
         "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "strategy_path": { "type": "string", "minLength": 1 },
-        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 63 },
         "win_rate": { "type": "number", "minimum": 0, "maximum": 1 },
         "win_rate_ci95_low": { "type": "number", "minimum": 0, "maximum": 1 },
         "win_rate_ci95_high": { "type": "number", "minimum": 0, "maximum": 1 },

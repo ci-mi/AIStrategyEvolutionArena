@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 
-from .common import validator
+from .common import schema, validator
 
 
 @dataclass
@@ -13,9 +13,9 @@ class ValidationResult:
     errors: list[str]
 
 
-def _number(token):
+def _number(token, *, integer_token=False):
     value = Decimal(token)
-    if not value.is_finite() or value != value.to_integral_value():
+    if integer_token or not value.is_finite() or value != value.to_integral_value():
         raise ValueError(f"expected a finite integer, got {token}")
     if value.adjusted() > 308:
         raise ValueError(f"number too large: {token}")
@@ -29,6 +29,34 @@ def _keys(pairs):
             raise ValueError(f"duplicate JSON key {key!r}")
         result[key] = value
     return result
+
+
+def format_error(err):
+    prefix = f"schema @ {err.json_path}: "
+    if err.validator in ("minimum", "maximum"):
+        lo, hi = err.schema.get("minimum", "-inf"), err.schema.get("maximum", "+inf")
+        return prefix + f"expected integer in [{lo}, {hi}], got {err.instance!r}"
+    if err.validator == "enum":
+        return prefix + f"expected one of {err.validator_value}, got {err.instance!r}"
+    if err.validator == "oneOf" and list(err.path)[-1:] == ["action"]:
+        defs = schema("strategy")["$defs"]
+        action = err.instance if isinstance(err.instance, dict) else {}
+        branches = err.validator_value
+        matching = [b for b in branches if b["properties"]["type"]["const"] == action.get("type")]
+        if not matching:
+            types = sorted({b["properties"]["type"]["const"] for b in branches})
+            return prefix + f"expected action type in {types}, got {err.instance!r}"
+        if action.get("type") == "MOVE":
+            selected = [b for b in matching if action.get("move_target") in
+                        defs[b["properties"]["move_target"]["$ref"].split("/")[-1]]["enum"]]
+            matching = selected or matching
+        descriptions = []
+        for branch in matching:
+            enums = {k: defs[v["$ref"].split("/")[-1]]["enum"]
+                     for k, v in branch["properties"].items() if "$ref" in v}
+            descriptions.append(f"required={branch['required']}, allowed={list(branch['properties'])}, enums={enums}")
+        return prefix + " or ".join(descriptions) + f", got {err.instance!r}"
+    return prefix + err.message
 
 
 class StrategyGatekeeper:
@@ -47,7 +75,7 @@ class StrategyGatekeeper:
                 raise ValueError("root must be an object")
             # Escaped lone surrogates parse in Python but cannot be serialized to UTF-8.
             json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            errors = [f"schema @ {err.json_path}: {err.message}"
+            errors = [format_error(err)
                       for err in validator("strategy").iter_errors(obj)]
             if not errors:
                 seen = set()

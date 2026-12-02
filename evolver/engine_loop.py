@@ -8,6 +8,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from .benchmark import Benchmark, DEFAULT_BENCHMARK_SEED
+from .diagnostics import diagnose
 from .common import BASELINES, read_json, validator, write_json, write_text
 from .reporter import build_report, markdown, rank_key, rule_diff
 from .strategist import MutationContext, RandomMutator, available_id
@@ -55,26 +56,26 @@ def breed(population, report, strategist, seed, next_gen, elite_count, retries, 
                     proposal = strategist.propose(ctx)
                     origin = proposal.metadata.get("origin", "mutated")
                     if origin not in ("llm", "mutated"):
-                        raise ValueError("unknown proposal origin")
+                        raise ValueError(f"unknown proposal origin {origin!r}; allowed=['llm', 'mutated']")
                     candidate = require_valid(proposal.candidate, gate)
                     if candidate["generation"] != next_gen:
-                        raise ValueError("incorrect child generation")
+                        raise ValueError(f"incorrect child generation: expected {next_gen}, got {candidate['generation']!r}")
                     if candidate["id"] in used:
-                        raise ValueError(f"duplicate strategy_id {candidate['id']!r}")
+                        raise ValueError(f"duplicate strategy_id {candidate['id']!r}; unavailable={sorted(used)}")
                     sources = {s["id"]: s for s in (parent, *elites) if s}
                     if not candidate["parent_ids"] or any(sid not in sources for sid in candidate["parent_ids"]):
-                        raise ValueError("parent_ids must identify the supplied parent or elites")
+                        raise ValueError(f"parent_ids invalid: got {candidate['parent_ids']!r}; allowed={sorted(sources)}, first must be {parent['id']!r}")
                     if origin == "llm":
                         if candidate["parent_ids"][0] != parent["id"]:
-                            raise ValueError("first parent_ids entry must be the primary parent")
+                            raise ValueError(f"first parent_ids entry must be {parent['id']!r}, got {candidate['parent_ids'][0]!r}")
                         if candidate["id"] in {r["strategy_id"] for r in report["standings"]}:
-                            raise ValueError("child ID collides with previous generation")
+                            raise ValueError(f"child ID collides with previous generation; unavailable={sorted(r['strategy_id'] for r in report['standings'])}")
                         diff = rule_diff(parent, candidate)
                         if not any(diff[k] for k in ("added_rules", "removed_rules", "modified_rules")):
-                            raise ValueError("unchanged primary parent rules")
+                            raise ValueError(f"unchanged primary parent rules: expected add, remove or modify for {parent['id']!r}")
                     primary = sources[candidate["parent_ids"][0]]
                     if candidate["rules"] == primary["rules"]:
-                        raise ValueError("unchanged primary parent rules")
+                        raise ValueError(f"unchanged primary parent rules: expected add, remove or modify for {primary['id']!r}")
                     candidate["rationale"] = proposal.rationale
                     child = require_valid(candidate, gate)
                 except Exception as exc:
@@ -168,13 +169,22 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
             write_json(root / path, strategy)
         seeds = seeds_for(seed, gen, config["seeds_per_generation"])
         replay = f"replays/{dirname}.jsonl" if save_replays else None
+        def diagnostic_slots(played):
+            if mutator_mode == "llm":
+                return range(p)
+            rows = build_report(gen, population, paths, origins, played, mutations)["standings"]
+            return strategist.assigned_slots(rows)
+
         matches = evaluate(engine, root, paths, [s["id"] for s in population], seeds,
                            config["factions_per_match"], config["rules_params"], workers,
-                           root / replay if replay else None, preflight)
+                           root / replay if replay else None, preflight,
+                           diagnostic_slots if mutator_mode != "random" else None)
         if gen == 0 and replay:
             with (root / replay).open(encoding="utf-8") as fp:
                 stats["engine_version"] = json.loads(fp.readline())["engine_version"]
         report = build_report(gen, population, paths, origins, matches, mutations)
+        if mutator_mode != "random":
+            report["diagnostics"] = diagnose(matches, population)
         record = dict(generation=gen, seeds=seeds, matches_played=len(matches), representative_replay=replay,
                       standings=report["standings"], mutations=mutations)
         leader = record["standings"][0]
@@ -197,13 +207,18 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
             validator("generation_stats", "run_summary").validate(summary)
         write_json(root / dirname / "report.json", report)
         write_text(root / dirname / "report.md", markdown(report))
-        if hasattr(strategist, "checkpoint"):
-            strategist.checkpoint()
         write_json(root / "generation_stats.json", stats)
-        if benchmark:
-            benchmark.checkpoint(stats, leader, population[leader["lineage_slot"]])
+        benchmark_record = benchmark.checkpoint(stats, leader, population[leader["lineage_slot"]]) if benchmark else None
+        if hasattr(strategist, "on_generation_evaluated"):
+            strategist.on_generation_evaluated(gen, dict(report, run_id=run_id), benchmark_record)
         if gen + 1 < config["generations"]:
             report = dict(report, rules_params=config["rules_params"])
+            if mutator_mode != "random":
+                report["population_rules"] = {s["id"]: s["rules"] for s in population}
             population, origins, mutations = breed(population, report, strategist, seed, gen + 1,
                                                    config["elite_count"], config["max_retries"], gate)
+            if hasattr(strategist, "on_generation_bred"):
+                strategist.on_generation_bred(gen + 1, mutations)
+        if hasattr(strategist, "checkpoint"):
+            strategist.checkpoint()
     return stats

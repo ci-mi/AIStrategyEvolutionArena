@@ -5,6 +5,7 @@ import argparse
 import html
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import re
@@ -269,6 +270,37 @@ class StudioJobManager:
             return "/studio-runs/" + quote(path.relative_to(self.runs_dir).as_posix())
         return None
 
+    def _llm_outputs(self, directory, stats):
+        urls = {}
+        for filename, field in (("llm_usage.json", "llm_usage_url"), ("lineage_memory.json", "memory_url")):
+            target = directory / filename
+            url = self._artifact(target)
+            if not url:
+                continue
+            try:
+                data = read_json(target)
+                if field == "memory_url":
+                    valid = (data["schema_version"] == "1.0.0" and data["run_id"] == stats["run_id"]
+                             and isinstance(data["best_snapshot"], dict)
+                             and isinstance(data["slots"], dict)
+                             and all(isinstance(entries, list) for entries in data["slots"].values()))
+                else:
+                    totals = ("total_requests", "successes", "transport_errors", "budget_blocks", "endpoint_blocks",
+                              "prompt_tokens", "completion_tokens", "total_tokens", "total_latency_ms",
+                              "proposals_total", "first_try_accepts", "retried_accepts", "fallbacks", "validation_rejections")
+                    metrics = ("avg_latency_ms", "avg_prompt_tokens", "avg_completion_tokens", "estimated_cost",
+                               "rejection_rate", "first_try_accept_rate")
+                    valid = (data["model"] == stats["config"].get("llm_model") and data["protocol"] in ("patch", "full")
+                             and all(type(data[k]) is int and data[k] >= 0 for k in totals)
+                             and all(type(data[k]) in (int, float) and math.isfinite(data[k]) and data[k] >= 0 for k in metrics)
+                             and max(data["first_try_accept_rate"], data["rejection_rate"]) <= 1
+                             and data["pricing"]["currency"] == "USD" and isinstance(data["by_generation"], list))
+                if valid:
+                    urls[field] = url
+            except (KeyError, OSError, OverflowError, TypeError, ValueError):
+                continue
+        return urls
+
     def _outputs(self, directory, kind, stats=None):
         if kind == "match":
             if not self._artifact(directory / "summary.json"):
@@ -283,6 +315,8 @@ class StudioJobManager:
         if stats["summary"]["completed_generations"] != stats["config"]["generations"]:
             return {}
         result = {"stats_url": url}
+        if stats.get("mutator_mode") in ("llm", "hybrid"):
+            result.update(self._llm_outputs(directory, stats))
         benchmark = directory / "benchmark.json"
         benchmark_url = self._artifact(benchmark)
         if benchmark_url:
@@ -374,12 +408,20 @@ class StudioJobManager:
             return dict(jobs=[self._snapshot(job) for job in reversed(self.jobs.values())],
                         recent_runs=self._history())
 
-    def _llm_args(self, body, env):
+    def _llm_args(self, body, env, population_size):
         mode = body.get("mutator", "random")
         require(mode in ("random", "llm", "hybrid"), "演化模式无效")
         override = body.get("llm_base_url")
         model = body.get("llm_model")
         args = ["--mutator", mode]
+        if "llm_protocol" in body:
+            require(mode != "random" and body["llm_protocol"] in ("full", "patch"), "策略协议仅支持模型模式及 patch/full")
+            args.extend(["--llm-protocol", body["llm_protocol"]])
+        if "llm_slots" in body:
+            slots = body["llm_slots"]
+            require(mode == "hybrid" and isinstance(slots, list) and slots and
+                    all(type(s) is int and 0 <= s < population_size for s in slots), "LLM 槽位仅支持混合模式及有效编号")
+            args.extend(["--llm-slots", *map(str, slots)])
         if override is not None:
             require(isinstance(override, str), "模型地址无效")
         if model is not None:
@@ -411,7 +453,7 @@ class StudioJobManager:
             evolution = kind == "evolution"
             allowed = ({"mutator", "strategies", "generations", "seeds_per_generation", "evolution_seed", "elite_count",
                         "bench_seeds", "bench_seed", "hall_size", "factions_per_match", "run_id", "rules_params",
-                        "llm_base_url", "llm_model"} if evolution
+                        "llm_base_url", "llm_model", "llm_protocol", "llm_slots"} if evolution
                        else {"strategies", "seed", "rules_params"})
             require(set(body) <= allowed, "请求包含不支持的字段")
             encoded = json.dumps(body, ensure_ascii=False)
@@ -442,7 +484,7 @@ class StudioJobManager:
                 hall_size = integer(body.get("hall_size", 8), 0, 32, "名人堂容量")
                 elite = integer(body.get("elite_count"), 1, len(paths), "精英数")
                 factions = integer(body.get("factions_per_match", min(3, len(paths))), 2, min(6, len(paths)), "每局阵营数")
-                argv = [sys.executable, "-B", "-m", "evolver", *self._llm_args(body, env),
+                argv = [sys.executable, "-B", "-m", "evolver", *self._llm_args(body, env, len(paths)),
                         "--out-dir", directory, "--run-id", run_id, "--engine-bin", self.engine,
                         "--generations", str(total), "--seeds-per-gen", str(seeds), "--elite-count", str(elite),
                         "--bench-seeds", str(bench_seeds), "--bench-seed", str(bench_seed), "--hall-size", str(hall_size),
@@ -678,6 +720,23 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not matches:
                 raise StudioError(403, "请求来源与本机服务地址不一致")
 
+    def _discard_rejected_body(self):
+        # Closing a Windows socket with unread POST bytes can reset a delivered 403.
+        length = self.headers.get("Content-Length", "")
+        if self.command != "POST" or not re.fullmatch(r"[0-9]{1,6}", length):
+            return
+        remaining = min(int(length), 65536)
+        deadline = time.monotonic() + .25
+        try:
+            while remaining and (timeout := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read1(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass  # The denial was already sent; the peer may have closed.
+
     def _body(self):
         lengths = self.headers.get_all("Content-Length", [])
         if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0]):
@@ -702,7 +761,12 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self):
         try:
-            self._check_origin()
+            try:
+                self._check_origin()
+            except StudioError as error:
+                self._json(error.status, {"error": str(error)})
+                self._discard_rejected_body()
+                return
             raw_path = self.path.partition("?")[0]
             if not raw_path.startswith("/") or raw_path.startswith("//"):
                 raise StudioError(404, "路径不存在")

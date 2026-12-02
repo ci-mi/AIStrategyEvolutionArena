@@ -1,0 +1,101 @@
+{
+  "schema_version": "2.0.0",
+  "id": "sentinel_fsm_v2",
+  "name": "哨卫状态机示范流派",
+  "generation": 0,
+  "parent_ids": [],
+  "rationale": "演示规则语言 2.0：利用状态寄存器实现采集态(0)与警戒追猎态(1)滞回切换，结合条件 OR 组、方位传感器与 GUARD/FOLLOW 编队动作。",
+  "tags": ["fsm", "guard", "v2-baseline"],
+  "rules": [
+    {
+      "id": "finish_adjacent_foe",
+      "priority": 96,
+      "weight": 10,
+      "conditions": [
+        { "metric": "ADJACENT_ENEMY_COUNT", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "ATTACK", "attack_target": "LOWEST_ENERGY_ENEMY" },
+      "set_state": 1,
+      "set_reg": 10
+    },
+    {
+      "id": "retreat_to_recover_state",
+      "priority": 90,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_STATE", "op": "EQ", "value": 1 },
+        { "metric": "SELF_ENERGY", "op": "LTE", "value": 35 }
+      ],
+      "condition_groups": [
+        [{ "metric": "VISIBLE_ENEMY_COUNT", "op": "GTE", "value": 1 }],
+        [{ "metric": "HEARD_ENEMY_SIGNAL_RALLY", "op": "GTE", "value": 1 }]
+      ],
+      "action": { "type": "MOVE", "move_target": "AWAY_FROM_NEAREST_ENEMY" },
+      "set_state": 0,
+      "set_reg": 0
+    },
+    {
+      "id": "reproduce_when_full",
+      "priority": 86,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 110 },
+        { "metric": "ADJACENT_FREE_CELLS", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "REPRODUCE" },
+      "set_state": 1
+    },
+    {
+      "id": "enter_alert_and_guard_ore",
+      "priority": 78,
+      "weight": 10,
+      "conditions": [
+        { "metric": "SELF_ENERGY", "op": "GTE", "value": 75 }
+      ],
+      "condition_groups": [
+        [
+          { "metric": "NEAREST_ENEMY_DIST", "op": "LTE", "value": 4 },
+          { "metric": "NEAREST_RESOURCE_DIST", "op": "LTE", "value": 2 }
+        ],
+        [
+          { "metric": "HEARD_ALLY_SIGNAL_RICH_ORE", "op": "GTE", "value": 1 }
+        ]
+      ],
+      "action": { "type": "GUARD", "guard_target": "NEAREST_RESOURCE" },
+      "set_state": 1
+    },
+    {
+      "id": "escort_wounded_ally",
+      "priority": 70,
+      "weight": 8,
+      "conditions": [
+        { "metric": "SELF_STATE", "op": "EQ", "value": 1 },
+        { "metric": "NEAREST_ALLY_DIR", "op": "GTE", "value": 1 }
+      ],
+      "action": { "type": "FOLLOW", "follow_target": "LOWEST_ENERGY_ALLY" }
+    },
+    {
+      "id": "harvest_underfoot",
+      "priority": 65,
+      "weight": 10,
+      "conditions": [
+        { "metric": "CELL_RESOURCE", "op": "GT", "value": 0 }
+      ],
+      "action": { "type": "HARVEST" }
+    },
+    {
+      "id": "seek_ore",
+      "priority": 50,
+      "weight": 10,
+      "conditions": [],
+      "action": { "type": "MOVE", "move_target": "TOWARD_RICHEST_RESOURCE" }
+    },
+    {
+      "id": "patrol_walk",
+      "priority": 10,
+      "weight": 10,
+      "conditions": [],
+      "action": { "type": "MOVE", "move_target": "RANDOM_WALK" }
+    }
+  ]
+}

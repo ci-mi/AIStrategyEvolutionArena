@@ -79,8 +79,16 @@
 </main>
 <section id="evolution" aria-label="演化分析" hidden>
   <p id="stats-empty">打开 generation_stats.json 或载入示例统计以查看演化结果。</p>
+  <section id="ab-section" class="panel evo-section" hidden aria-label="多臂基准对比"></section>
   <div id="stats-content" hidden>
     <div id="overview" class="panel"></div>
+    <section id="llm-dashboard" class="panel evo-section" hidden>
+      <header><h2>LLM 成本与健康统计</h2></header><div id="usage-metrics"></div>
+      <div class="price-fields"><label>输入单价（USD / 百万 Token） <input id="input-price" type="number" min="0" step="any"></label>
+      <label>输出单价（USD / 百万 Token） <input id="output-price" type="number" min="0" step="any"></label>
+      <output id="local-cost" aria-live="polite"></output></div>
+      <div id="usage-generations"></div><div id="hybrid-slots"></div>
+    </section>
     <section id="benchmark-section" class="panel evo-section" hidden>
       <header><h2>固定基准评测</h2><label>胜率曲线 <select id="benchmark-series"><option value="primary_metrics">主基准</option><option value="vs_baselines_duel">1v1 总汇</option><option value="vs_hall_of_fame">名人堂</option></select></label></header>
       <p id="benchmark-caption"></p>
@@ -95,7 +103,7 @@
     <section class="panel evo-section" id="evo-matrix"><header><h2>代际表现矩阵</h2></header><div class="matrix-scroll"><table aria-label="各代谱系指标"><thead></thead><tbody></tbody></table></div></section>
     <section class="panel evo-section"><header><h2>排行与变异审计</h2><label>代数 <select id="generation"></select></label><button id="watch"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-play"></use></svg>观看本代回放</button></header>
       <div class="evo-table"><table><thead><tr><th>名次</th><th>策略 / 谱系</th><th>来源</th><th>胜率</th><th>平均分</th><th>变异结果 / 尝试次数</th><th>拦截原因</th></tr></thead><tbody id="audit-rows"></tbody></table></div></section>
-    <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2><label>对比基准 <select id="compare-target"></select></label><button id="export-strategy" disabled>导出策略 JSON</button><button id="export-report">导出分析报告</button></header><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
+    <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2><label>对比基准 <select id="compare-target"></select></label><button id="export-strategy" disabled>导出策略 JSON</button><button id="export-report">导出分析报告</button></header><div id="lineage-memory" hidden></div><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
   </div>
 </section>
 <section id="studio" aria-label="运行控制台" hidden>
@@ -136,6 +144,7 @@
         </div><p id="studio-llm-hint" hidden>LLM 策略师与混合模式需先配置本地 .env，再重启服务。</p></fieldset>
         <fieldset class="studio-strategies"><legend>初始策略 <span>选择 2 至 12 个</span></legend><div class="studio-choices"></div></fieldset>
         <div class="studio-fields evo-fields">
+          <label class="studio-field" id="protocol-field" hidden>策略协议<select name="llm_protocol"><option value="patch">规则补丁（推荐）</option><option value="full">完整 JSON</option></select></label>
           <label class="studio-field">代数<input name="generations" type="number" value="5" min="1" max="100" required></label>
           <label class="studio-field">每代种子数<input name="seeds_per_generation" type="number" value="3" min="1" max="200" required></label>
           <label class="studio-field">每组基准种子数（0 关闭）<input name="bench_seeds" type="number" value="0" min="0" max="200" required></label>

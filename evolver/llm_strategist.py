@@ -2,19 +2,21 @@
 import json
 import re
 from pathlib import Path
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from .common import schema, write_json
 from .llm_client import redact
 from .rules_defaults import resolved_rules_params
-from .strategist import BaseStrategist, Proposal, RandomMutator, available_id
-from .validator import _keys, _number
+from .strategist import BaseStrategist, Proposal, RandomMutator
+from .memory import LineageMemory
+from .rule_patch import apply_patch, assemble_full_candidate, candidate_id, parse_object
 
 
 def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def system_prompt(rules_params=None):
+def system_prompt(rules_params=None, protocol="patch"):
     p = resolved_rules_params(rules_params)
     defs = schema("strategy")["$defs"]
     enums = [key + "=" + "|".join(spec["enum"]) for key, spec in defs.items() if "enum" in spec]
@@ -35,43 +37,60 @@ def system_prompt(rules_params=None):
         "+淘汰终局存活奖励500。优先级最高的可行规则按权重抽取。以本局参数覆盖默认值。",
         "规则1..32条，id 唯一且禁用 __newborn__/__fallback_idle__，priority 0..100，weight 1..100，"
         "conditions 至多8个 {metric,op,value}，value 为 -1000..10000 整数。对象禁止额外字段。",
+        *([ '仅输出单个 JSON 对象 {rationale,operations,name?,tags?,inspired_by?}，禁止额外字段。'
+            'operations 严格 1..8 项（建议 2..5 项小步精调）；modify 须扁平写 rule_id 与待改字段（priority/weight/conditions/action），禁止嵌套 rule 对象。操作示例：',
+            '{"op":"modify","rule_id":"mine","weight":12}',
+            '{"op":"remove","rule_id":"mine"}',
+            '{"op":"add","rule":{"id":"rest","priority":0,"weight":1,"conditions":[],"action":{"type":"IDLE"}}}'
+        ] if protocol == "patch" else ["输出一个完整策略 JSON，保留未修改的规则。"]),
         *enums, "action 仅接受以下字段组合（? 为可选，additionalProperties:false）", *actions])
 
 
-def messages_for(ctx):
+def messages_for(ctx, protocol="patch", memory="", benchmark=None):
     parent = ctx.parent
     standings = ctx.report["standings"]
     fields = ("rank", "lineage_slot", "strategy_id", "avg_score", "win_rate", "total_kills", "total_deaths",
               "total_births", "total_harvested", "total_attacks", "total_broadcasts", "avg_alive_units", "avg_lifespan_ticks")
     current = next(r for r in standings if r["lineage_slot"] == ctx.lineage_slot)
     elites = [e for e in ctx.elite_pool if e["id"] != parent["id"]]
-    banned = sorted(ctx.unavailable_ids | {s["strategy_id"] for s in standings})
-    sid = available_id(f"s{ctx.lineage_slot}_g{ctx.next_generation:02d}", banned)
     behavior = ctx.report["behavior"][parent["id"]]
+    diagnostic = ctx.report.get("diagnostics", {}).get(parent["id"], {})
+    sample = diagnostic.get("sample")
+    threat = "未抽样回放，死因未知" if not sample else (
+        "公开广播可能被以下对手追踪：" + "、".join(sample["eavesdropping_risk"])
+        if sample["eavesdropping_risk"] else "样本中未发现匹配的窃听风险")
     lines = [
-        "仅输出一个策略 JSON 对象，schema_version=1.0.0。增删改至少一条主父代规则。"
-        "用不超过1000字的中文 rationale 说明本代弱点和改动。parent_ids 首位为主父代，其余仅限给定精英。",
-        "目标=" + compact(dict(generation=ctx.next_generation, lineage_slot=ctx.lineage_slot, id=sid, unavailable_ids=banned)),
+        "协议=" + protocol,
+        "增删改至少一条主父代规则，rationale 用不超过1000字的中文说明弱点、经验和改动。",
+        "目标=" + compact(dict(generation=ctx.next_generation, lineage_slot=ctx.lineage_slot, id=candidate_id(ctx))),
+        "可借鉴精英=" + compact([e["id"] for e in elites]),
         "排行列=名次,槽位,策略ID,均分,胜率,击杀,死亡,繁殖,采集,攻击,广播,平均存活数,平均寿命(Tick)",
         compact([[r[k] for k in fields] for r in standings]),
         "参数覆盖=" + compact(ctx.report.get("rules_params", {})),
         "主父代=" + compact(parent),
-        "高频前5=" + compact([[r["id"], r["hits"]] for r in behavior["top_rules"]]),
+        "主父代规则命中=" + compact({r["id"]: current["rule_hit_counts"].get(r["id"], 0) for r in parent["rules"]}),
         "休眠=" + compact(behavior["dormant_rules"]),
         "__fallback_idle__占比=" + str(round(behavior["fallback_idle_ratio"], 4)),
         "死亡热区(4×4行优先)=" + compact(current["death_heatmap_buckets"]),
-        "精英规则列=id,priority,weight,条件(metric/op/value),action",
+        "战局诊断=" + compact(diagnostic), threat,
+        "跨代经验（最近5代）=" + memory,
     ]
-    for elite in elites:
-        lines.append(elite["id"])
-        for rule in elite["rules"]:
-            conditions = "&".join(f"{c['metric']} {c['op']} {c['value']}" for c in rule["conditions"])
-            action = rule["action"]
-            action_fields = [action[k] for k in ("type", "attack_target", "move_target", "signal_type") if k in action]
-            lines.append(f"{rule['id']} {rule['priority']} {rule['weight']} [{conditions}] {' '.join(action_fields)}")
+    nemesis = diagnostic.get("nemesis")
+    rule_sets = ctx.report.get("population_rules", {})
+    opponents = {e["id"]: e["rules"] for e in elites}
+    if nemesis in rule_sets:
+        opponents[nemesis] = rule_sets[nemesis]
+    for opponent, rules in opponents.items():
+        hits = next(row["rule_hit_counts"] for row in standings if row["strategy_id"] == opponent)
+        active = sorted((r for r in rules if hits.get(r["id"], 0)), key=lambda r: (-hits[r["id"]], r["id"]))[:6]
+        lines.append("实战规则 " + opponent + "=" + compact([[hits[r["id"]], r] for r in active]))
+    if benchmark:
+        duels = benchmark["vs_baselines_duel"]["by_opponent"]
+        weakest = min(duels, key=lambda duel: duel["stats"]["win_rate"])
+        lines.append("本代冠军1v1短板=" + compact([benchmark["champion_id"], weakest["opponent_id"], weakest["stats"]["win_rate"]]))
     if ctx.attempt > 1 and ctx.previous_errors:
         lines.extend(["previous_errors 逐条定向修复：", *ctx.previous_errors])
-    return [dict(role="system", content=system_prompt(ctx.report.get("rules_params"))), dict(role="user", content="\n".join(lines))]
+    return [dict(role="system", content=system_prompt(ctx.report.get("rules_params"), protocol)), dict(role="user", content="\n".join(lines))]
 
 
 def extract(text):
@@ -87,13 +106,53 @@ class LLMStrategist(BaseStrategist):
     def __init__(self, client, root):
         self.client = client
         self.root = Path(root)
+        self.memory = LineageMemory(self.root)
+        self.generations = {}
+        self.benchmark = None
+        self.attempts = 0
         self.usage = dict(total_requests=0, successes=0, transport_errors=0, budget_blocks=0, endpoint_blocks=0,
-                          prompt_tokens=0, completion_tokens=0, total_tokens=0, total_latency_ms=0)
+                          prompt_tokens=0, completion_tokens=0, total_tokens=0, total_latency_ms=0,
+                          proposals_total=0, first_try_accepts=0, retried_accepts=0, fallbacks=0, validation_rejections=0)
+
+    def generation(self, number):
+        return self.generations.setdefault(number, dict(generation=number, requests=0, rejections=0,
+                                          prompt_tokens=0, completion_tokens=0, total_tokens=0, latency_ms=0))
+
+    def on_generation_evaluated(self, generation, report, benchmark_record):
+        self.memory.evaluate(generation, report, benchmark_record)
+        self.generation(generation)
+        self.benchmark = benchmark_record
+
+    def on_generation_bred(self, generation, mutations):
+        row = self.generation(generation)
+        for m in mutations:
+            if not m["attempts"]:
+                continue
+            rejected = len(m["rejection_reasons"])
+            self.attempts += m["attempts"]
+            self.usage["proposals_total"] += 1
+            self.usage["validation_rejections"] += rejected
+            row["rejections"] += rejected
+            self.usage["first_try_accepts"] += m["outcome"] == "accepted"
+            self.usage["retried_accepts"] += m["outcome"] == "retried_accepted"
+            self.usage["fallbacks"] += m["outcome"].startswith("fallback_")
 
     def checkpoint(self):
-        n = self.usage["total_requests"]
-        write_json(self.root / "llm_usage.json",
-                   dict(self.usage, avg_latency_ms=self.usage["total_latency_ms"] / n if n else 0))
+        u, cfg = self.usage, self.client.config
+        n = max(1, u["total_requests"])
+        def cost(row):
+            with localcontext() as context:
+                context.prec = 350
+                amount = (row["prompt_tokens"] * Decimal(str(cfg.input_cost_per_1m)) +
+                          row["completion_tokens"] * Decimal(str(cfg.output_cost_per_1m))) / 1_000_000
+                return float(amount.quantize(Decimal(".000001"), rounding=ROUND_HALF_UP))
+        rows = [dict(row, estimated_cost=cost(row)) for row in self.generations.values()]
+        write_json(self.root / "llm_usage.json", dict(u, protocol=cfg.protocol, model=cfg.model,
+                   avg_latency_ms=u["total_latency_ms"] / n, avg_prompt_tokens=round(u["prompt_tokens"] / n, 2),
+                   avg_completion_tokens=round(u["completion_tokens"] / n, 2), estimated_cost=cost(u),
+                   pricing=dict(currency="USD", input_per_1m=cfg.input_cost_per_1m, output_per_1m=cfg.output_cost_per_1m),
+                   rejection_rate=round(u["validation_rejections"] / max(1, self.attempts), 4),
+                   first_try_accept_rate=round(u["first_try_accepts"] / max(1, u["proposals_total"]), 4), by_generation=rows))
 
     def record(self, ctx, row):
         trace = self.root / f"gen_{ctx.next_generation:03d}" / "llm_trace.jsonl"
@@ -102,33 +161,34 @@ class LLMStrategist(BaseStrategist):
         with trace.open("a", encoding="utf-8", newline="\n") as fp:
             fp.write(compact(record) + "\n")
         status = row["status"]
+        generation = self.generation(ctx.next_generation)
+        generation["requests"] += status in ("success", "transport_error")
+        generation["latency_ms"] += row["latency_ms"]
         self.usage["total_requests"] += status in ("success", "transport_error")
         counter = {"success": "successes", "budget_blocked": "budget_blocks",
                    "endpoint_blocked": "endpoint_blocks", "transport_error": "transport_errors"}
         self.usage[counter[status]] += 1
         for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
             self.usage[field] += row[field]
+            generation[field] += row[field]
         self.usage["total_latency_ms"] += row["latency_ms"]
 
     def propose(self, context):
-        content, finish = self.client.complete(messages_for(context), lambda row: self.record(context, row))
+        protocol = self.client.config.protocol
+        messages = messages_for(context, protocol, self.memory.window(context.lineage_slot), self.benchmark)
+        content, finish = self.client.complete(messages, lambda row: self.record(context, row))
         if finish == "length":
             raise ValueError("输出被 max_tokens 截断（finish_reason=length）")
         key = self.client.config.api_key
         text = extract(content)
-        rationale = ""
-        try:
-            obj = json.loads(text, object_pairs_hook=_keys, parse_float=_number, parse_constant=_number)
-        except (ValueError, ArithmeticError, RecursionError):
-            obj = None
-        if key and (key in text or key in compact(obj)):
+        if key and key in text:
             raise ValueError("模型输出包含凭据，候选已拦截")
-        if isinstance(obj, dict) and isinstance(obj.get("rationale"), str):
-            rationale = obj["rationale"][:1000]
-            if rationale != obj["rationale"]:
-                obj["rationale"] = rationale
-                text = compact(obj)
-        return Proposal(text, rationale, {"origin": "llm"})
+        obj = parse_object(text, integer_tokens=protocol == "patch")
+        if key and key in compact(obj):
+            raise ValueError("模型输出包含凭据，候选已拦截")
+        assemble = apply_patch if protocol == "patch" else assemble_full_candidate
+        child = assemble(context, obj)
+        return Proposal(child, child.get("rationale", ""), {"origin": "llm"})
 
     def safe_error(self, text):
         return redact(text, self.client.config.api_key)
@@ -138,11 +198,18 @@ class HybridStrategist(BaseStrategist):
     def __init__(self, llm, slots=None):
         self.llm, self.slots, self.random = llm, slots, RandomMutator()
 
+    def assigned_slots(self, standings):
+        return set(self.slots) if self.slots is not None else {standings[-1]["lineage_slot"]}
+
+    def on_generation_evaluated(self, generation, report, benchmark_record):
+        self.active = self.assigned_slots(report["standings"])
+        self.llm.on_generation_evaluated(generation, report, benchmark_record)
+
+    def on_generation_bred(self, generation, mutations):
+        self.llm.on_generation_bred(generation, [m for m in mutations if m["lineage_slot"] in self.active])
+
     def propose(self, context):
-        slots = self.slots
-        if slots is None:
-            slots = {context.report["standings"][-1]["lineage_slot"]}
-        if context.lineage_slot in slots:
+        if context.lineage_slot in self.assigned_slots(context.report["standings"]):
             return self.llm.propose(context)
         proposal = self.random.propose(context)
         proposal.metadata["origin"] = "mutated"

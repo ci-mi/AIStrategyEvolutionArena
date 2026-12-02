@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {parseStats, parseBenchmark, lineageSeries} from '../src/stats_parser.js';
+import {parseStats, parseBenchmark, lineageSeries, parseLLMUsage, parseLineageMemory, parseABReport} from '../src/stats_parser.js';
 import {buildEvolutionReport} from '../src/report_export.js';
 import {ruleDiff,conditionDiff} from '../src/rule_diff.js';
 
@@ -9,6 +9,51 @@ const read = file => readFileSync(new URL('../../contracts/'+file,import.meta.ur
 const schema = JSON.parse(read('generation_stats.schema.json'));
 const sample = read('examples/sample_generation_stats.json');
 const parse = text => parseStats(text,schema);
+
+const usage = {
+    total_requests:2, successes:2, transport_errors:0, budget_blocks:0, endpoint_blocks:0,
+    prompt_tokens:40, completion_tokens:20, total_tokens:60, total_latency_ms:12, avg_latency_ms:6,
+    proposals_total:1, first_try_accepts:0, retried_accepts:1, fallbacks:0, validation_rejections:1,
+    rejection_rate:.5, first_try_accept_rate:0, avg_prompt_tokens:20, avg_completion_tokens:10,
+    protocol:'patch', model:'mock', pricing:{currency:'USD',input_per_1m:.25,output_per_1m:1},
+    estimated_cost:.00003, by_generation:[{generation:0,requests:2,rejections:1,prompt_tokens:40,
+        completion_tokens:20,total_tokens:60,latency_ms:12,estimated_cost:.00003}]
+};
+test('LLM 分代用量与报告导出', () => {
+    assert.deepEqual(parseLLMUsage(JSON.stringify(usage)),usage);
+    const report = buildEvolutionReport(parse(sample),0,0,{},null,usage);
+    assert(report.includes('LLM 成本与健康统计') && report.includes('0.000030'));
+    for (const change of [{protocol:'other'},{pricing:null},{rejection_rate:1.1},{total_tokens:-1},
+        {by_generation:[{}]},{avg_completion_tokens:null}])
+        assert.throws(()=>parseLLMUsage(JSON.stringify({...usage,...change})),/报告字段/);
+});
+
+test('跨代经验轨迹校验', () => {
+    const best = {generation:0,lineage_slot:0,strategy_id:'initial',avg_score:21,win_rate:1};
+    const entry = {generation:1,strategy_id:'s0_g01',parent_id:'initial',origin:'llm',outcome:'accepted',
+        diff_summary:'修改 1 条',changed_rules:['~mine'],rationale_brief:'减少广播',score_before:21,score_after:23,
+        score_delta:2,win_rate_before:1,win_rate_after:1,win_rate_delta:0,benchmark_win_rate:null,verdict:'flat'};
+    const memory = {schema_version:'1.0.0',run_id:'demo',best_snapshot:best,slots:{0:[entry]}};
+    assert.deepEqual(parseLineageMemory(JSON.stringify(memory)),memory);
+    for (const edit of [{win_rate_after:2},{verdict:'unknown'},{score_delta:null},{changed_rules:{}},{generation:0}])
+        assert.throws(()=>parseLineageMemory(JSON.stringify({...memory,slots:{0:[{...entry,...edit}]}})),/报告字段/);
+});
+test('A/B 类型、协议、缺失指标、安全子目录与 Wilson 区间', () => {
+    const metrics={win_rate:.5,win_rate_ci95_low:.1,win_rate_ci95_high:.9};
+    const arm={id:'offline',label:'随机',mutator:'random',protocol:null,model:null,stats_path:'offline/generation_stats.json',
+        final_primary:metrics,best_primary:metrics,monotonic_gain:0,rejection_rate:0,avg_completion_tokens:0,total_tokens:0,
+        avg_latency_ms:0,estimated_cost:0};
+    const report={schema_version:'1.0.0',report_type:'llm_ab_eval',created_at:'2026-12-01T00:00:00Z',
+        shared_config:{evolution_seed:1,generations:2,bench_seeds:1,benchmark_seeds:[2]},arms:[arm],summary:{arm_count:1}};
+    assert.deepEqual(parseABReport(JSON.stringify(report)),report);
+    const large = JSON.stringify(report).replace('"evolution_seed":1','"evolution_seed":18446744073709551615');
+    assert.equal(parseABReport(large).shared_config.evolution_seed,'18446744073709551615');
+    assert.throws(()=>parseABReport(large.replace('18446744073709551615','18446744073709551616')),/种子/);
+    assert.throws(()=>parseABReport(JSON.stringify({...report,report_type:'other'})),/类型/);
+    for (const edit of [{final_primary:{...metrics,win_rate_ci95_low:.6}},{stats_path:'../escape.json'},
+        {mutator:'invalid'},{estimated_cost:-1},{best_primary:null}])
+        assert.throws(()=>parseABReport(JSON.stringify({...report,arms:[{...arm,...edit}]})),/报告字段/);
+});
 
 test('契约示例与按槽位而非排名连接的曲线',()=>{
     const stats = parse(sample);

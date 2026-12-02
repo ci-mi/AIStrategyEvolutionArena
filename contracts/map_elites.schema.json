@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-strategy-arena.local/contracts/map_elites.schema.json",
+  "title": "MapElitesArchive",
+  "description": "Sidecar cross-module contract produced by evolver/ and optionally consumed by viewer/ for MAP-Elites 2D behavioral repertoire visualization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "created_at",
+    "engine_version",
+    "grid_shape",
+    "axes",
+    "generations",
+    "cells",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "engine_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "grid_shape": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 2, "maximum": 16 },
+        { "type": "integer", "minimum": 2, "maximum": 16 }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "axes": {
+      "$ref": "#/$defs/axes_spec"
+    },
+    "generations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/$defs/generation_qd"
+      }
+    },
+    "cells": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/elite_cell"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/qd_summary"
+    }
+  },
+  "$defs": {
+    "strategy_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,47}$"
+    },
+    "sha256_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "axis_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "label", "min_value", "max_value", "bins"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "min_value": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "max_value": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "bins": { "type": "integer", "minimum": 2, "maximum": 16 }
+      }
+    },
+    "axes_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "$ref": "#/$defs/axis_descriptor" },
+        "y": { "$ref": "#/$defs/axis_descriptor" }
+      }
+    },
+    "generation_qd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "filled_cells", "coverage", "qd_score", "max_fitness"],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "filled_cells": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
+        "qd_score": { "type": "number", "minimum": 0, "maximum": 10000000 },
+        "max_fitness": { "type": "number", "minimum": 0, "maximum": 100000 }
+      }
+    },
+    "elite_cell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bin_x",
+        "bin_y",
+        "generation",
+        "lineage_slot",
+        "strategy_id",
+        "strategy_name",
+        "strategy_path",
+        "strategy_sha256",
+        "descriptor_x",
+        "descriptor_y",
+        "fitness",
+        "win_rate",
+        "elo"
+      ],
+      "properties": {
+        "bin_x": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "bin_y": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "generation": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 63 },
+        "strategy_id": { "$ref": "#/$defs/strategy_id" },
+        "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "strategy_path": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "strategy_sha256": { "$ref": "#/$defs/sha256_hex" },
+        "descriptor_x": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "descriptor_y": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "fitness": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "win_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "elo": { "type": "number", "minimum": 0, "maximum": 10000 }
+      }
+    },
+    "qd_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_cells", "filled_cells", "coverage", "qd_score", "top_elite_id"],
+      "properties": {
+        "total_cells": { "type": "integer", "minimum": 4, "maximum": 256 },
+        "filled_cells": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
+        "qd_score": { "type": "number", "minimum": 0, "maximum": 10000000 },
+        "top_elite_id": { "$ref": "#/$defs/strategy_id" }
+      }
+    }
+  }
+}

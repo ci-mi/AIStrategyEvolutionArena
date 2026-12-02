@@ -11,6 +11,7 @@ out/
 
 # Python environments & caches
 .venv/
+.toolchains/
 __pycache__/
 *.py[cod]
 .pytest_cache/

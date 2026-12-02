@@ -1,6 +1,6 @@
 import {studioView} from './studio_view.js';
 import {optionalArtifacts,hasDirectoryIndex} from './optional_artifacts.js';
-import {parseStats} from './stats_parser.js';
+import {parseStats,parseABReport} from './stats_parser.js';
 import {evolutionView} from './evolution_view.js';
 import {parseReplay} from './parser.js';
 import {home, clamp, zoomAt, focusCell} from './camera.js';
@@ -161,7 +161,7 @@ function schema() {
     return schemaPromise;
 }
 let mode='replay', replayLabel='等待加载回放', statsLabel='等待加载统计', statsContract=null;
-const showStats=evolutionView({watch:(url,read)=>loadURL(url,true,'replay',null,read),status});
+const {showStats,showAB}=evolutionView({openStats:(url,read)=>loadURL(url,false,'stats',null,read),watch:(url,read)=>loadURL(url,true,'replay',null,read),status});
 
 const studio = studioView(loadURL);
 function setMode(next) {
@@ -206,7 +206,15 @@ async function load(read, kind='replay', autoplay=false) {
             let header;
             try { header=JSON.parse(head.split('\n',1)[0]); } catch { /* Pretty-printed JSON or damaged input. */ }
             kind=header?.record_type==='header' ? 'replay' :
+                /"report_type"\s*:\s*"llm_ab_eval"/u.test(head) ? 'ab' :
                 (/\.json$/i.test(label) || /"(generations|mutator_mode)"\s*:/u.test(head) ? 'stats' : 'replay');
+        }
+        if (kind==='ab') {
+            const report=parseABReport(text);
+            showAB(report,url??null,indexed);
+            statsLabel=label+' ｜ '+report.arms.length+' 个实验臂';
+            setMode('stats');
+            return true;
         }
         if (kind==='stats') {
             statsContract ??= await fetchText('../contracts/generation_stats.schema.json').then(JSON.parse);
@@ -504,8 +512,8 @@ async function initialLoad() {
         setMode('studio');
         return;
     }
-    const requested=params.get('replay'), stats=params.get('stats');
-    if (requested || !stats) {
+    const requested=params.get('replay'), stats=params.get('stats'), ab=params.get('ab');
+    if (requested || (!stats && !ab)) {
         const pending=requested ? loadURL(requested) : loadExample();
         const version=loadVersion;
         await pending;
@@ -513,7 +521,10 @@ async function initialLoad() {
     }
     if (stats) {
         setMode('stats');
-        await loadURL(stats,false,'stats');
+        const pending=loadURL(stats,false,'stats'), version=loadVersion;
+        await pending;
+        if (loadVersion!==version) return;
     }
+    if (ab) await loadURL(ab,false,'ab');
 }
 initialLoad();

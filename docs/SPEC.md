@@ -1,7 +1,7 @@
 # AI 策略进化竞技场 — 引擎与规则规范（SPEC.md）
 
-**规范版本**：`1.0.0`（对应契约 `schema_version = "1.0.0"`）  
-**适用范围**：`engine/`（C++20 确定性内核）、`evolver/`（Python 锦标赛与演化器）、`viewer/`（Web Canvas 回放器）。
+**规范版本**：`2.0.0`（支持策略契约 `schema_version = "1.0.0"` 与 `"2.0.0"`；所有 `1.0.0` 规则语义与回放字节流 100% 向后兼容）  
+**适用范围**：`engine/`（C++20 确定性内核及 WASM 目标）、`evolver/`（Python 锦标赛与演化器）、`viewer/`（Web Canvas 回放器与共创工坊）。
 
 本文档为系统唯一规则真相源。任何未明确说明的随机行为均视为 Bug；相同输入配置与随机种子必须产生 **SHA256 字节级一致** 的回放与结算结果。
 
@@ -59,6 +59,7 @@ inline uint64_t tie_hash(uint64_t seed, uint64_t tag, uint64_t tick, uint64_t ke
 - `TAG_REPRO_ORDER = 6`
 - `TAG_REPRO_DIR = 7`
 - `TAG_ATTACK_TIE = 8`
+- `TAG_GUARD_TIE = 9`（规则语言 `2.0.0` 守卫动作近战反击平局打破专用，不影响 `1..8`）
 
 ---
 
@@ -203,6 +204,43 @@ inline uint64_t tie_hash(uint64_t seed, uint64_t tag, uint64_t tick, uint64_t ke
 3. 否则找出候选集中的最高 `priority = P_max`，仅保留 `priority == P_max` 的规则（保持其在策略数组中的原始顺序）。
 4. 若仅 1 条，直接命中；若多条同优先级规则并存，设权重和 `W = sum(rule.weight)`，计算 `pick = tie_hash(seed, TAG_RULE_WEIGHT, tick, u.id) % W`，按原始顺序累加权重落入首个区间对应的规则即为命中规则。
 
+### 4.4 规则语言 `2.0.0` 扩展语义与 `1.0.0 -> 2.0.0` 无损迁移
+
+当策略基因 `schema_version == "2.0.0"` 时，在完整保留 §4.1–§4.3 全部传感器、动作与权重抽签规则的基础上，启用以下确定性扩展（`schema_version == "1.0.0"` 的策略严禁使用任何 `2.0.0` 专属字段、传感器或动作）：
+
+1. **单位状态寄存器与通用计数器（FSM）**：
+   - 每个存活单位维护两个定宽整数寄存器：`state ∈ [0, 7]` 与 `reg ∈ [-100, 1000]`；初始出生（`spawn`）与繁殖新生子代（`REPRODUCE`）均初始化为 `state = 0`、`reg = 0`。
+   - 新增只读快照传感器（读取 Tick 起始快照值，同 Tick 内不受其他单位或前序候选规则影响）：
+     - `SELF_STATE`：快照中 `u.state`（`0..7`）
+     - `SELF_REG`：快照中 `u.reg`（`-100..1000`）
+   - 规则可选后置写入字段 `set_state`（`0..7`）与 `set_reg`（`-100..1000`）：**仅当该规则在 Phase 1 最终命中（成为单位本 Tick 执行意图）**时，在 Phase 1 结束、进入 Phase 2 之前同步更新 `u.state = rule.set_state` 及/或 `u.reg = rule.set_reg`；未命中或因动作不可行而顺延的候选规则严禁产生任何寄存器副作用。
+2. **纯整数相对方位传感器（零三角函数）**：
+   - 设单位快照位置为 `(ux, uy)`，目标位置为 `(tx, ty)`，令 `dx = tx - ux`，`dy = ty - uy`。方向编码函数 `dir_code(dx, dy)` 定义为：
+     - 无对应目标：`-1`
+     - `dx == 0 && dy == 0`（同格）：`0`
+     - `dy < 0 && |dy| >= |dx|`（北主象限 `N`）：`1`
+     - `dx > 0 && |dx| > |dy|`（东主象限 `E`）：`2`
+     - `dy > 0 && |dy| >= |dx|`（南主象限 `S`）：`3`
+     - `dx < 0 && |dx| > |dy|`（西主象限 `W`）：`4`
+   - 新增 4 个方位传感器：
+     - `NEAREST_ENEMY_DIR`：锁定视野内最近可见敌人（平局取 `energy` 最小，再取 `id` 最小），无可见敌人返回 `-1`；
+     - `NEAREST_ALLY_DIR`：锁定视野内最近其他存活友军（平局取 `id` 最小），无可见友军返回 `-1`；
+     - `NEAREST_RESOURCE_DIR`：锁定视野内 `resource > 0` 的最近矿格（**含当前格 `dist == 0`**；同距离取 `resource` 最大，再取 `(y, x)` 行优先最小），视野内无矿返回 `-1`；
+     - `NEAREST_SIGNAL_DIR`：锁定听觉半径内 `emitter_id != u.id` 的活跃信号（取 `tick_emitted` 最大，平局取 `dist` 最小，再取 `s.id` 最小，含同格 `dist == 0`），无活跃信号返回 `-1`。
+3. **条件 OR 组（`condition_groups`）**：
+   - `2.0.0` 规则除 `conditions`（AND 列表，长度 `0..8`，空数组恒真）外，可附带可选字段 `condition_groups`（长度 `1..4` 的数组，每项为长度 `1..6` 的 `condition_v2` 数组）。
+   - 规则条件总判定公式：`all_of(conditions) && (condition_groups 未提供 || any_of(group -> all_of(group), condition_groups))`。
+4. **编队跟随（`FOLLOW`）与据点守卫（`GUARD`）动作**：
+   - **`FOLLOW`**（必填 `follow_target ∈ {NEAREST_ALLY, LOWEST_ENERGY_ALLY, HIGHEST_ENERGY_ALLY}`）：
+     - 可行性：快照视野内存在至少 1 名其他存活友军（`VISIBLE_ALLY_COUNT >= 1`）。目标友军分别按 `(dist, id)`、`(energy, dist, id)`、`(-energy, dist, id)` 升序最小锁定。
+     - 结算语义：设与目标友军的快照曼哈顿距离为 `d`。若 `d > 1`，按 §4.2 `TOWARD_*` 步进解析目标邻格（若不存在缩短距离的边界内邻格则该规则不可行），汇入 Phase 4 `movement` 扣除 `move_cost` 并参与碰撞仲裁；若 `d == 1`，该规则可行且单位本 Tick 原地护卫（不进入 `moving`、不扣 `move_cost`）。帧快照 `unit.action` 记为 `"FOLLOW"`。
+   - **`GUARD`**（必填 `guard_target ∈ {CURRENT_CELL, NEAREST_RESOURCE, ALLY_SIGNAL}`；仅当 `guard_target == "ALLY_SIGNAL"` 时可选 `signal_type`）：
+     - 锚点解析：`CURRENT_CELL` 恒取 `(ux, uy)`；`NEAREST_RESOURCE` 取视野内 `resource > 0`（含当前格 `dist == 0`）按 `(dist, -resource, y * map_width + x)` 最小的矿格；`ALLY_SIGNAL` 取听觉半径内 `s.faction == uf` 且 `s.emitter_id != u.id`（含同格 `dist == 0`，若指定 `signal_type` 则须匹配）按 `(-tick_emitted, dist, s.id)` 最小的信号格。无锚点则规则不可行。
+     - 结算语义：设单位与锚点的快照距离为 `d`。若 `d > 1`，按 §4.2 `TOWARD_*` 步进解析目标邻格（无合法邻格则不可行），汇入 Phase 4 `movement` 扣除 `move_cost`；若已在守卫圈内（`d <= 1`）：当快照 `ADJACENT_ENEMY_COUNT >= 1` 时，选定相邻敌人中 `energy` 最小者（平局取 `tie_hash(seed, TAG_GUARD_TIE, tick, (u.id << 32) | target.id)` 最大者），汇入 Phase 3 近战结算（扣除 `attack_cost`、累加 `attack_damage`、计入 `attacks_made++` 并发出 `ATTACK`/`KILL` 事件）；当 `ADJACENT_ENEMY_COUNT == 0` 时原地警戒（零行动耗能）。存活单位本帧 `unit.action` 统一记为 `"GUARD"`。
+5. **标准无损迁移函数（`1.0.0 -> 2.0.0`）**：
+   - 对任意合法 `1.0.0` 策略对象，标准迁移 `migrate_v1_to_v2` 输出等价 `2.0.0` 策略：`schema_version` 设为 `"2.0.0"`；保持顶层元数据与 `rules` 顺序不变；对每条规则，若原 `conditions` 非空则置 `"conditions": []` 且 `"condition_groups": [old_conditions]`，若原 `conditions` 为 `[]` 则保留 `"conditions": []` 且不生成 `condition_groups`。
+   - **字节级等价不变量**：任意 `1.0.0` 策略组合与其经 `migrate_v1_to_v2` 转换后的 `2.0.0` 策略组合，在相同 `seed` 与 `rules_params` 下运行产出的 `replay.jsonl` 与 `summary.json` 必须 **SHA256 100% 相同**。
+
 ---
 
 ## 5. 七阶段确定性 Tick 结算顺序
@@ -304,6 +342,8 @@ inline uint64_t tie_hash(uint64_t seed, uint64_t tag, uint64_t tick, uint64_t ke
 - `--no-replay`（可选开关）：跳过逐帧回放序列化以加速批量锦标赛（不可与 `--replay-out` 同时给出）。
 - `--validate-only`（可选开关）：仅校验对局配置与引用的所有策略文件合法性后退出，不执行仿真。
 - `--seed <uint64>`（可选）：覆盖 `match_config.json` 中的 `seed`（方便批量多 Seed 循环赛无需反复改写配置文件）。
+- `--batch <manifest_path>`（`2.0.0` 新增，与 `--config` 互斥）：批量执行符合 `contracts/batch_manifest.schema.json` 的对局清单。清单内唯一策略文件在内存中一次性预解析与编译，仅按当场对局槽位动态绑定 `color_hint`；支持可选 `--batch-out <jsonl_path>`（省略时逐行输出至 `stdout`）与 `--jobs <int>`（工作线程数，默认 `1`；无论 `--jobs` 取何值，输出行的顺序及每局 `replay_out` / `summary_out` 字节内容必须与逐局独立调用 `--config` **SHA256 100% 一致**）。
+- `--migrate-v2 <strategy_path>`（`2.0.0` 新增，与 `--config` / `--batch` 互斥）：校验输入 `1.0.0`（或已是 `2.0.0`）策略并按 §4.4 第 5 款输出等价 `2.0.0` 策略 JSON（可选 `--out <path>`，省略时写至 `stdout`）。
 
 ### 退出码约定
 - `0`：成功。
@@ -317,7 +357,7 @@ inline uint64_t tie_hash(uint64_t seed, uint64_t tag, uint64_t tick, uint64_t ke
 
 每行一条独立紧凑 JSON（LF `\n` 换行，末尾保留一个 `\n`）：
 1. **首行 `header`**：元数据、解析后的完整 `rules_params`、参战流派列表、所有 `initial_regen_tiles` 坐标数组 `[[x, y], ...]`。
-2. **中间 `T` 行 `frame`**：每个已执行 Tick 的 `tick`、`units`、`resources`（稀疏 `[x, y, amount]`，按 `(y, x)` 升序，仅含 `amount > 0`）、`signals`（按 `id` 升序）、`events`。
+2. **中间 `T` 行 `frame`**：每个已执行 Tick 的 `tick`、`units`、`resources`（稀疏 `[x, y, amount]`，按 `(y, x)` 升序，仅含 `amount > 0`）、`signals`（按 `id` 升序）、`events`。**稀疏寄存器约定**：`unit_snapshot` 中仅当 `u.state != 0` 时写出 `"state": u.state`，仅当 `u.reg != 0` 时写出 `"reg": u.reg`；值为 `0` 时一律省略，以保证所有 `1.0.0` 策略及由 `1.0.0` 迁移的等价 `2.0.0` 策略产出的回放字节流完全不变。
 3. **末行 `summary`**：终局原因、胜者与按名次排列的各流派完整统计。
 
-完整字段约束以 `contracts/strategy.schema.json`、`contracts/match_config.schema.json`、`contracts/replay_frame.schema.json` 为准。
+完整字段约束以 `contracts/strategy.schema.json`、`contracts/match_config.schema.json`、`contracts/batch_manifest.schema.json`、`contracts/replay_frame.schema.json`、`contracts/generation_stats.schema.json`、`contracts/benchmark_report.schema.json`、`contracts/map_elites.schema.json` 为准。

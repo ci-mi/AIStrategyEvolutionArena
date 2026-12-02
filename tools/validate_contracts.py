@@ -14,6 +14,33 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS_DIR = ROOT / "contracts"
 EXAMPLES_DIR = CONTRACTS_DIR / "examples"
 
+V1_METRICS = {
+    "SELF_ENERGY",
+    "CELL_RESOURCE",
+    "TICK",
+    "FACTION_UNIT_COUNT",
+    "ADJACENT_FREE_CELLS",
+    "VISIBLE_ENEMY_COUNT",
+    "VISIBLE_ALLY_COUNT",
+    "ADJACENT_ENEMY_COUNT",
+    "ADJACENT_ALLY_COUNT",
+    "NEAREST_ENEMY_DIST",
+    "NEAREST_ENEMY_ENERGY",
+    "NEAREST_ALLY_DIST",
+    "NEAREST_RESOURCE_DIST",
+    "MAX_VISIBLE_RESOURCE",
+    "HEARD_ALLY_SIGNAL_RICH_ORE",
+    "HEARD_ALLY_SIGNAL_HELP",
+    "HEARD_ALLY_SIGNAL_RALLY",
+    "HEARD_ALLY_SIGNAL_DANGER",
+    "HEARD_ENEMY_SIGNAL_RICH_ORE",
+    "HEARD_ENEMY_SIGNAL_HELP",
+    "HEARD_ENEMY_SIGNAL_RALLY",
+    "HEARD_ENEMY_SIGNAL_DANGER",
+}
+V1_ACTIONS = {"IDLE", "HARVEST", "REPRODUCE", "BROADCAST", "ATTACK", "MOVE"}
+RESERVED_RULE_IDS = {"__newborn__", "__fallback_idle__"}
+
 
 def load_json(path: Path) -> object:
     with path.open("r", encoding="utf-8") as fh:
@@ -31,18 +58,39 @@ def validate_object(validator: Draft202012Validator, data: object, label: str) -
 
 def check_strategy_semantic_invariants(strategy: dict, label: str) -> list[str]:
     errors: list[str] = []
+    version = strategy.get("schema_version")
     seen_ids: set[str] = set()
-    for rule in strategy.get("rules", []):
+    for idx, rule in enumerate(strategy.get("rules", [])):
+        if not isinstance(rule, dict):
+            continue
         rid = rule.get("id")
         if rid in seen_ids:
             errors.append(f"{label}: duplicate rule id '{rid}'")
-        seen_ids.add(rid)
+        if rid in RESERVED_RULE_IDS:
+            errors.append(f"{label}: reserved rule id '{rid}'")
+        if isinstance(rid, str):
+            seen_ids.add(rid)
+        if version == "1.0.0":
+            for v2_key in ("condition_groups", "set_state", "set_reg"):
+                if v2_key in rule:
+                    errors.append(f"{label} @ rules[{idx}].{v2_key}: v2 field not allowed in schema_version 1.0.0")
+            for c_idx, cond in enumerate(rule.get("conditions", [])):
+                if isinstance(cond, dict) and cond.get("metric") not in V1_METRICS:
+                    errors.append(
+                        f"{label} @ rules[{idx}].conditions[{c_idx}].metric: "
+                        f"v2 metric '{cond.get('metric')}' not allowed in schema_version 1.0.0"
+                    )
+            action = rule.get("action")
+            if isinstance(action, dict) and action.get("type") not in V1_ACTIONS:
+                errors.append(
+                    f"{label} @ rules[{idx}].action.type: "
+                    f"v2 action '{action.get('type')}' not allowed in schema_version 1.0.0"
+                )
     return errors
 
 
-def check_match_config_semantic_invariants(config: dict, config_path: Path) -> list[str]:
+def _check_rules_params_bounds(params: dict, label: str) -> list[str]:
     errors: list[str] = []
-    params = config.get("rules_params", {})
     init_u = params.get("initial_units_per_faction", 6)
     max_u = params.get("max_units_per_faction", 24)
     init_e = params.get("initial_energy", 60)
@@ -51,19 +99,47 @@ def check_match_config_semantic_invariants(config: dict, config_path: Path) -> l
     child_e = params.get("child_initial_energy", 45)
 
     if init_u > max_u:
-        errors.append(f"{config_path.name}: initial_units_per_faction ({init_u}) > max_units_per_faction ({max_u})")
+        errors.append(f"{label}: initial_units_per_faction ({init_u}) > max_units_per_faction ({max_u})")
     if init_e > max_e:
-        errors.append(f"{config_path.name}: initial_energy ({init_e}) > max_energy ({max_e})")
+        errors.append(f"{label}: initial_energy ({init_e}) > max_energy ({max_e})")
     if child_e > repro_cost:
-        errors.append(f"{config_path.name}: child_initial_energy ({child_e}) > reproduce_cost ({repro_cost})")
+        errors.append(f"{label}: child_initial_energy ({child_e}) > reproduce_cost ({repro_cost})")
     if child_e > max_e:
-        errors.append(f"{config_path.name}: child_initial_energy ({child_e}) > max_energy ({max_e})")
+        errors.append(f"{label}: child_initial_energy ({child_e}) > max_energy ({max_e})")
+    return errors
 
+
+def check_match_config_semantic_invariants(config: dict, config_path: Path) -> list[str]:
+    errors = _check_rules_params_bounds(config.get("rules_params", {}), config_path.name)
     for idx, faction in enumerate(config.get("factions", [])):
         sp = Path(faction["strategy_path"])
         resolved = sp if sp.is_absolute() else (config_path.parent / sp)
         if not resolved.is_file():
             errors.append(f"{config_path.name}: factions[{idx}].strategy_path not found: {resolved}")
+    return errors
+
+
+def check_batch_manifest_semantic_invariants(manifest: dict, manifest_path: Path) -> list[str]:
+    base_params = manifest.get("rules_params", {})
+    errors = _check_rules_params_bounds(base_params, manifest_path.name)
+    seen_outputs: set[Path] = set()
+    for m_idx, match in enumerate(manifest.get("matches", [])):
+        merged = {**base_params, **match.get("rules_params", {})}
+        errors.extend(_check_rules_params_bounds(merged, f"{manifest_path.name}#matches[{m_idx}]"))
+        for f_idx, faction in enumerate(match.get("factions", [])):
+            sp = Path(faction["strategy_path"])
+            resolved = (sp if sp.is_absolute() else (manifest_path.parent / sp)).resolve()
+            if not resolved.is_file():
+                errors.append(
+                    f"{manifest_path.name}: matches[{m_idx}].factions[{f_idx}].strategy_path not found: {resolved}"
+                )
+        for out_key in ("replay_out", "summary_out"):
+            if out_key in match:
+                out_path = Path(match[out_key])
+                resolved_out = (out_path if out_path.is_absolute() else (manifest_path.parent / out_path)).resolve()
+                if resolved_out in seen_outputs:
+                    errors.append(f"{manifest_path.name}: duplicate output path across batch matches: {resolved_out}")
+                seen_outputs.add(resolved_out)
     return errors
 
 
@@ -229,6 +305,43 @@ def check_benchmark_report_semantic_invariants(report: dict, label: str) -> list
     return errors
 
 
+def check_map_elites_semantic_invariants(archive: dict, label: str) -> list[str]:
+    errors: list[str] = []
+    shape = archive.get("grid_shape", [0, 0])
+    bins_x, bins_y = int(shape[0]), int(shape[1])
+    axes = archive.get("axes", {})
+    if axes.get("x", {}).get("bins") != bins_x or axes.get("y", {}).get("bins") != bins_y:
+        errors.append(f"{label}: axes bins do not match grid_shape {shape}")
+    for axis_key in ("x", "y"):
+        ax = axes.get(axis_key, {})
+        if ax.get("min_value", 0) >= ax.get("max_value", 0):
+            errors.append(f"{label}: axes.{axis_key}.min_value must be < max_value")
+    cells = archive.get("cells", [])
+    seen_bins: set[tuple[int, int]] = set()
+    cell_ids: set[str] = set()
+    for idx, cell in enumerate(cells):
+        bx, by = cell.get("bin_x", -1), cell.get("bin_y", -1)
+        if not (0 <= bx < bins_x and 0 <= by < bins_y):
+            errors.append(f"{label}: cells[{idx}] bin ({bx}, {by}) out of grid_shape {shape}")
+        if (bx, by) in seen_bins:
+            errors.append(f"{label}: duplicate cell coordinate ({bx}, {by})")
+        seen_bins.add((bx, by))
+        cell_ids.add(str(cell.get("strategy_id", "")))
+    summary = archive.get("summary", {})
+    if summary.get("total_cells") != bins_x * bins_y:
+        errors.append(f"{label}: summary.total_cells != {bins_x * bins_y}")
+    if summary.get("filled_cells") != len(cells):
+        errors.append(f"{label}: summary.filled_cells ({summary.get('filled_cells')}) != len(cells) ({len(cells)})")
+    if summary.get("top_elite_id") not in cell_ids:
+        errors.append(f"{label}: summary.top_elite_id '{summary.get('top_elite_id')}' not present in cells")
+    for expected_gen, rec in enumerate(archive.get("generations", [])):
+        if rec.get("generation") != expected_gen:
+            errors.append(f"{label}: generations[{expected_gen}].generation must be {expected_gen}")
+        if rec.get("filled_cells", 0) > bins_x * bins_y:
+            errors.append(f"{label}: generations[{expected_gen}].filled_cells exceeds total_cells")
+    return errors
+
+
 def validate_replay_file(validator: Draft202012Validator, path: Path) -> list[str]:
     errors: list[str] = []
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -256,9 +369,14 @@ def validate_replay_file(validator: Draft202012Validator, path: Path) -> list[st
 def main() -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(description="Validate contract schemas, examples, and optional replay files.")
+    parser = argparse.ArgumentParser(description="Validate contract schemas, examples, and optional artifacts.")
     parser.add_argument("--replay", type=Path, help="Additional replay.jsonl file to validate against replay_frame.schema.json")
     parser.add_argument("--strategy", type=Path, help="Additional strategy JSON file to validate against strategy.schema.json")
+    parser.add_argument(
+        "--batch-manifest",
+        type=Path,
+        help="Additional batch manifest JSON file to validate against batch_manifest.schema.json",
+    )
     parser.add_argument(
         "--generation-stats",
         type=Path,
@@ -269,14 +387,21 @@ def main() -> int:
         type=Path,
         help="Additional benchmark.json file to validate against benchmark_report.schema.json",
     )
+    parser.add_argument(
+        "--map-elites",
+        type=Path,
+        help="Additional map_elites.json file to validate against map_elites.schema.json",
+    )
     args = parser.parse_args()
 
     schema_files = {
         "strategy": CONTRACTS_DIR / "strategy.schema.json",
         "match_config": CONTRACTS_DIR / "match_config.schema.json",
+        "batch_manifest": CONTRACTS_DIR / "batch_manifest.schema.json",
         "replay_frame": CONTRACTS_DIR / "replay_frame.schema.json",
         "generation_stats": CONTRACTS_DIR / "generation_stats.schema.json",
         "benchmark_report": CONTRACTS_DIR / "benchmark_report.schema.json",
+        "map_elites": CONTRACTS_DIR / "map_elites.schema.json",
     }
 
     validators: dict[str, Draft202012Validator] = {}
@@ -292,6 +417,7 @@ def main() -> int:
         EXAMPLES_DIR / "miner_coop.json",
         EXAMPLES_DIR / "raider_aggro.json",
         EXAMPLES_DIR / "nomad_scout.json",
+        EXAMPLES_DIR / "v2" / "sentinel_fsm.json",
     ]
     for sfile in strategy_examples:
         data = load_json(sfile)
@@ -312,6 +438,16 @@ def main() -> int:
         all_errors.extend(errs)
     else:
         print(f"[OK] Match config example valid: {match_cfg_file.relative_to(ROOT)}")
+
+    batch_file = EXAMPLES_DIR / "sample_batch_manifest.json"
+    batch_cfg = load_json(batch_file)
+    errs = validate_object(validators["batch_manifest"], batch_cfg, str(batch_file.relative_to(ROOT)))
+    if isinstance(batch_cfg, dict):
+        errs.extend(check_batch_manifest_semantic_invariants(batch_cfg, batch_file))
+    if errs:
+        all_errors.extend(errs)
+    else:
+        print(f"[OK] Batch manifest example valid: {batch_file.relative_to(ROOT)}")
 
     replay_file = EXAMPLES_DIR / "sample_replay.jsonl"
     errs = validate_replay_file(validators["replay_frame"], replay_file)
@@ -340,6 +476,16 @@ def main() -> int:
     else:
         print(f"[OK] Benchmark report example valid: {bench_file.relative_to(ROOT)}")
 
+    qd_file = EXAMPLES_DIR / "sample_map_elites.json"
+    qd_data = load_json(qd_file)
+    errs = validate_object(validators["map_elites"], qd_data, str(qd_file.relative_to(ROOT)))
+    if isinstance(qd_data, dict):
+        errs.extend(check_map_elites_semantic_invariants(qd_data, str(qd_file.relative_to(ROOT))))
+    if errs:
+        all_errors.extend(errs)
+    else:
+        print(f"[OK] MAP-Elites example valid: {qd_file.relative_to(ROOT)}")
+
     if args.replay is not None:
         errs = validate_replay_file(validators["replay_frame"], args.replay)
         if errs:
@@ -356,6 +502,16 @@ def main() -> int:
             all_errors.extend(errs)
         else:
             print(f"[OK] Strategy file valid: {args.strategy}")
+
+    if args.batch_manifest is not None:
+        data = load_json(args.batch_manifest)
+        errs = validate_object(validators["batch_manifest"], data, str(args.batch_manifest))
+        if isinstance(data, dict):
+            errs.extend(check_batch_manifest_semantic_invariants(data, args.batch_manifest))
+        if errs:
+            all_errors.extend(errs)
+        else:
+            print(f"[OK] Batch manifest file valid: {args.batch_manifest}")
 
     if args.generation_stats is not None:
         data = load_json(args.generation_stats)
@@ -377,7 +533,17 @@ def main() -> int:
         else:
             print(f"[OK] Benchmark report file valid: {args.benchmark_report}")
 
-    # Negative smoke check: ensure invalid strategy is actually rejected
+    if args.map_elites is not None:
+        data = load_json(args.map_elites)
+        errs = validate_object(validators["map_elites"], data, str(args.map_elites))
+        if isinstance(data, dict):
+            errs.extend(check_map_elites_semantic_invariants(data, str(args.map_elites)))
+        if errs:
+            all_errors.extend(errs)
+        else:
+            print(f"[OK] MAP-Elites file valid: {args.map_elites}")
+
+    # Negative smoke checks
     bad_strategy = {
         "schema_version": "1.0.0",
         "id": "Bad ID!",
@@ -390,6 +556,28 @@ def main() -> int:
         all_errors.append("Negative smoke test failed: invalid strategy was not rejected!")
     else:
         print("[OK] Negative smoke test passed: invalid strategy rejected as expected")
+
+    v1_with_v2_feature = {
+        "schema_version": "1.0.0",
+        "id": "v1_sneak_v2",
+        "name": "Sneaky",
+        "generation": 0,
+        "parent_ids": [],
+        "rules": [
+            {
+                "id": "r1",
+                "priority": 50,
+                "weight": 10,
+                "conditions": [{"metric": "SELF_STATE", "op": "EQ", "value": 1}],
+                "action": {"type": "GUARD", "guard_target": "CURRENT_CELL"},
+                "set_state": 1,
+            }
+        ],
+    }
+    if not check_strategy_semantic_invariants(v1_with_v2_feature, "v1_sneak_v2"):
+        all_errors.append("Negative smoke test failed: v1 strategy with v2 features was not rejected!")
+    else:
+        print("[OK] Negative smoke test passed: v1 strategy with v2 features rejected as expected")
 
     bad_benchmark = {
         "schema_version": "1.0.0",

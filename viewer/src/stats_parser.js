@@ -1,13 +1,17 @@
 import {schemaValidator} from './parser.js';
 
+function numericSpellings(source) {
+    const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+    return JSON.parse(source.replace(tokens, token => token.startsWith('"') ? token : JSON.stringify(token)));
+}
+
 function parseContract(text, schema, label) {
     let data, numericSource;
     const source = text.replace(/^\uFEFF/, '');
     try {
         data = JSON.parse(source);
         // Retain exact integer spellings on runtimes without reviver context (Node 18).
-        const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-        numericSource = JSON.parse(source.replace(tokens, token => token.startsWith('"') ? token : JSON.stringify(token)));
+        numericSource = numericSpellings(source);
     } catch {
         throw Error(label + ' JSON 格式损坏');
     }
@@ -78,6 +82,123 @@ export function parseBenchmark(text, schema, stats) {
     if (alerts.length !== summary.cycle_alert_generations.length ||
         alerts.some((g,i) => g !== summary.cycle_alert_generations[i])) throw Error('名人堂告警代数不符');
     return report;
+}
+
+// Sidecar documents are independently versioned; validate before replacing a loaded view.
+function requireField(condition, field) {
+    if (!condition) throw Error('报告字段缺失或数值无效：' + field);
+}
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const string = value => typeof value === 'string' && value.length > 0;
+const rateValue = value => Number.isFinite(value) && value >= 0 && value <= 1;
+const nonnegative = value => Number.isFinite(value) && value >= 0;
+const count = value => Number.isSafeInteger(value) && value >= 0;
+
+function documentObject(text, label) {
+    let data;
+    try { data = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { throw Error(label + ' JSON 格式损坏'); }
+    requireField(object(data), label);
+    return data;
+}
+function checkFields(row, keys, predicate) {
+    requireField(object(row), '记录');
+    for (const key of keys.split(' ')) requireField(predicate(row[key]), key);
+}
+function checkInterval(row) {
+    checkFields(row, 'win_rate win_rate_ci95_low win_rate_ci95_high', rateValue);
+    requireField(row.win_rate_ci95_low <= row.win_rate && row.win_rate <= row.win_rate_ci95_high, 'Wilson 95% 置信区间');
+}
+export function parseLLMUsage(text) {
+    const u = documentObject(text, 'LLM 用量');
+    requireField(['full','patch'].includes(u.protocol) && string(u.model), '协议与模型');
+    checkFields(u, 'total_requests successes transport_errors budget_blocks endpoint_blocks prompt_tokens completion_tokens total_tokens total_latency_ms proposals_total first_try_accepts retried_accepts fallbacks validation_rejections', count);
+    checkFields(u, 'avg_latency_ms avg_prompt_tokens avg_completion_tokens estimated_cost', nonnegative);
+    checkFields(u, 'rejection_rate first_try_accept_rate', rateValue);
+    checkFields(u.pricing, 'input_per_1m output_per_1m', nonnegative);
+    requireField(u.pricing.currency === 'USD', '币种');
+    requireField(Array.isArray(u.by_generation), '分代用量');
+    for (const [i, row] of u.by_generation.entries()) {
+        checkFields(row, 'generation requests rejections prompt_tokens completion_tokens total_tokens latency_ms', count);
+        requireField(row.generation === i && nonnegative(row.estimated_cost), '分代编号或费用');
+    }
+    return u;
+}
+
+const verdicts = ['improved','regressed','flat','fallback','elite_kept'];
+export function parseLineageMemory(text) {
+    const m = documentObject(text, '跨代经验');
+    requireField(m.schema_version === '1.0.0' && string(m.run_id) && object(m.slots), '经验库版本、运行与槽位');
+    checkFields(m.best_snapshot, 'generation lineage_slot', count);
+    checkFields(m.best_snapshot, 'strategy_id', string);
+    checkFields(m.best_snapshot, 'avg_score', Number.isFinite);
+    checkFields(m.best_snapshot, 'win_rate', rateValue);
+    for (const [slot, entries] of Object.entries(m.slots)) {
+        requireField(/^(0|[1-9]\d*)$/.test(slot) && Array.isArray(entries), '谱系槽位');
+        let previous = 0;
+        for (const row of entries) {
+            checkFields(row, 'generation', count);
+            requireField(row.generation > previous, '经验代数');
+            previous = row.generation;
+            checkFields(row, 'strategy_id parent_id origin outcome diff_summary', string);
+            requireField(typeof row.rationale_brief === 'string' && Array.isArray(row.changed_rules) &&
+                row.changed_rules.every(string) && verdicts.includes(row.verdict), '经验变动与判定');
+            checkFields(row, 'win_rate_before win_rate_after', rateValue);
+            checkFields(row, 'score_before score_after score_delta', Number.isFinite);
+            requireField(Number.isFinite(row.win_rate_delta) && Math.abs(row.win_rate_delta) <= 1 &&
+                (row.benchmark_win_rate === null || rateValue(row.benchmark_win_rate)), '经验胜率');
+        }
+    }
+    return m;
+}
+
+export function parseABReport(text) {
+    const a = documentObject(text, 'A/B 评测');
+    requireField(a.report_type === 'llm_ab_eval' && a.schema_version === '1.0.0', 'A/B 类型与版本');
+    requireField(string(a.created_at) && object(a.shared_config) && object(a.summary), '实验配置与摘要');
+    const c = a.shared_config;
+    requireField(count(c.generations) && c.generations >= 1 && count(c.bench_seeds) && c.bench_seeds <= 500 &&
+        Array.isArray(c.benchmark_seeds) && c.benchmark_seeds.length === c.bench_seeds, '共享配置');
+    // JS numbers lose the low bits of large uint64 seeds. Preserve their original decimal text for display.
+    const raw = numericSpellings(text.replace(/^\uFEFF/, '')).shared_config;
+    function seed(value, spelling) {
+        requireField(typeof value === 'number' && /^(0|[1-9]\d{0,19})$/.test(spelling) &&
+            BigInt(spelling) <= 0xffffffffffffffffn, 'uint64 种子');
+        return Number.isSafeInteger(value) ? value : spelling;
+    }
+    c.evolution_seed = seed(c.evolution_seed, raw.evolution_seed);
+    if ('bench_seed' in c) c.bench_seed = seed(c.bench_seed, raw.bench_seed);
+    c.benchmark_seeds = c.benchmark_seeds.map((v,i) => seed(v,raw.benchmark_seeds[i]));
+    requireField(Array.isArray(a.arms) && a.arms.length && a.summary.arm_count === a.arms.length, '实验臂数量');
+    const ids = new Set();
+    for (const arm of a.arms) {
+        checkFields(arm, 'id label stats_path', string);
+        requireField(/^[a-z\d][a-z\d_-]{0,63}$/i.test(arm.id) && !ids.has(arm.id.toLowerCase()) &&
+            arm.stats_path === arm.id + '/generation_stats.json', '实验臂 ID 或子目录');
+        ids.add(arm.id.toLowerCase());
+        requireField(['random','llm','hybrid'].includes(arm.mutator), '演化模式');
+        requireField(arm.mutator === 'random' ? arm.protocol === null && arm.model === null :
+            ['patch','full'].includes(arm.protocol) && string(arm.model), '实验臂协议与模型');
+        for (const metrics of [arm.final_primary, arm.best_primary]) {
+            if (c.bench_seeds) checkInterval(metrics);
+            else requireField(metrics === null, '基准已关闭');
+        }
+        requireField(c.bench_seeds ? Number.isFinite(arm.monotonic_gain) && Math.abs(arm.monotonic_gain) <= 1 :
+            arm.monotonic_gain === null, '主基准增益');
+        checkFields(arm, 'rejection_rate', rateValue);
+        checkFields(arm, 'total_tokens', count);
+        checkFields(arm, 'avg_completion_tokens avg_latency_ms estimated_cost', nonnegative);
+        if (arm.mutator === 'hybrid') {
+            for (const side of ['llm','random']) {
+                const row = arm.hybrid_slot_comparison?.[side];
+                checkFields(row, 'count', count);
+                requireField(row.count ? rateValue(row.avg_win_rate) && Number.isFinite(row.avg_score) &&
+                    Number.isInteger(row.best_rank) && row.best_rank >= 1 :
+                    [row.avg_win_rate,row.avg_score,row.best_rank].every(v => v === null), '混合槽位对照');
+                if (row.primary_benchmark !== null) checkInterval(row.primary_benchmark);
+            }
+        }
+    }
+    return a;
 }
 
 export const metricNames = {

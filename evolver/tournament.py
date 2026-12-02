@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .diagnostics import replay_diagnostics
 from .common import PALETTE, ROOT, validator, write_json
 
 DEFAULT_ENGINE = ROOT / "engine/build" / ("arena_sim.exe" if os.name == "nt" else "arena_sim")
@@ -42,6 +43,7 @@ def seeds_for(evolution_seed, generation, count):
 class Match:
     slots: tuple
     summary: dict
+    diagnostics: dict | None = None
 
 
 def invoke(engine, config, *flags, timeout=120):
@@ -87,7 +89,7 @@ def check_replay(path, summary, expected_ids):
             raise ValueError("replay summary missing or differs from engine summary")
 
 
-def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay, preflight=True):
+def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay, preflight=True, diagnostic_slots=None):
     schedule = [(seed, slots) for index, seed in enumerate(seeds)
                 for slots in groups(len(paths), factions, index)]
     with TemporaryDirectory(prefix=".matches-", dir=root) as work:
@@ -132,5 +134,20 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
                 raise ValueError(f"match {index}, seed {seed}, slots {slots}: {exc}") from exc
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            return list(pool.map(play, enumerate(schedule)))
+            matches = list(pool.map(play, enumerate(schedule)))
+        if replay is not None and diagnostic_slots is not None:
+            first = matches[0]
+            first.diagnostics = replay_diagnostics(replay, first.summary["total_ticks"])
+            missing = set(diagnostic_slots(matches)) - set(first.slots) if len(first.slots) < len(paths) else set()
+            for index, match in enumerate(matches):
+                if missing.intersection(match.slots):
+                    sample = scratch / "sample.jsonl"
+                    config = match_config(index, schedule[index][0], match.slots)
+                    invoke(engine, config, "--replay-out", sample, "--summary-out", scratch / "sample-summary.json")
+                    match.diagnostics = replay_diagnostics(sample, match.summary["total_ticks"])
+                    missing.difference_update(match.slots)
+                    sample.unlink()
+                if not missing:
+                    break
+        return matches
 

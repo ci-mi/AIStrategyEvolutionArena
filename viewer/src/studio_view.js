@@ -129,6 +129,8 @@ export function studioView(loadURL) {
     }
 
     const matchForm = $('studio-match-form'), evoForm = $('studio-evo-form');
+    const syncProtocol = () => { $('protocol-field').hidden = evoForm.elements.mutator.value === 'random'; };
+    evoForm.addEventListener('change', syncProtocol);
     let caps, current = null, jobs = [], recent = [], autoWatch = null;
     let visible = false, pending = false, timer, version = 0;
     const matchPicker = strategyPicker(matchForm, 6, updateButtons);
@@ -159,6 +161,7 @@ export function studioView(loadURL) {
             radio.disabled = radio.value !== 'random' && !caps.llm.configured;
             if (radio.disabled && radio.checked) evoForm.elements.mutator.value = 'random';
         }
+        syncProtocol();
         matchPicker.update(caps.strategies);
         evoPicker.update(caps.strategies);
     }
@@ -278,6 +281,7 @@ export function studioView(loadURL) {
         const payload = {mutator: fields.mutator.value, strategies: evoPicker.selected(),
             generations: fields.generations.valueAsNumber, seeds_per_generation: fields.seeds_per_generation.valueAsNumber,
             bench_seeds: fields.bench_seeds.valueAsNumber, elite_count: fields.elite_count.valueAsNumber, rules_params: {max_ticks}};
+        if (payload.mutator !== "random") payload.llm_protocol = fields.llm_protocol.value;
         if (fields.run_id.value) payload.run_id = fields.run_id.value;
         return withSeed(payload, 'evolution_seed', fields.evolution_seed.value);
     }

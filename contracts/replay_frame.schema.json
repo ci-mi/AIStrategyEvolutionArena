@@ -15,7 +15,7 @@
     },
     "action_type": {
       "type": "string",
-      "enum": ["IDLE", "HARVEST", "MOVE", "ATTACK", "REPRODUCE", "BROADCAST"]
+      "enum": ["IDLE", "HARVEST", "MOVE", "ATTACK", "REPRODUCE", "BROADCAST", "GUARD", "FOLLOW"]
     },
     "rules_params_full": {
       "type": "object",
@@ -144,7 +144,9 @@
         "y": { "type": "integer", "minimum": 0 },
         "energy": { "type": "integer", "minimum": 1 },
         "action": { "$ref": "#/$defs/action_type" },
-        "matched_rule_id": { "type": "string", "minLength": 1 }
+        "matched_rule_id": { "type": "string", "minLength": 1 },
+        "state": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "reg": { "type": "integer", "minimum": -100, "maximum": 1000 }
       }
     },
     "signal_snapshot": {

@@ -137,9 +137,7 @@ class Benchmark:
             rows.append(dict(**labels, stats=counts.metrics(cached)))
         return {"aggregate": total.metrics(all(r["stats"]["cached"] for r in rows)), row_key: rows}
 
-    def checkpoint(self, stats, leader, strategy):
-        gen = len(self.generations)
-        c = Entrant.freeze(strategy, leader["strategy_path"])
+    def baseline_suites(self, c):
         duel = self.suite("duel_baselines", c, [([b], dict(opponent_id=b.id, opponent_name=b.name))
                                                for b in self.baselines], "by_opponent")
         ffa = None
@@ -152,6 +150,12 @@ class Benchmark:
             ffa["factions_per_match"] = size
             primary = ffa["aggregate"]
 
+        return duel, ffa, primary
+
+    def checkpoint(self, stats, leader, strategy):
+        gen = len(self.generations)
+        c = Entrant.freeze(strategy, leader["strategy_path"])
+        duel, ffa, primary = self.baseline_suites(c)
         history = [m for m in self.hall if m.entrant.digest != c.digest]
         hall_suite = None
         if history:
@@ -171,6 +175,7 @@ class Benchmark:
                       vs_baselines_duel=duel, vs_baselines_ffa=ffa, vs_hall_of_fame=hall_suite)
         self.generations.append(record)
         self.publish(stats)
+        return record
 
     def publish(self, stats):
         def reference(record):

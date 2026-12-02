@@ -14,16 +14,22 @@ def proposal(payload):
                  rationale="依据本代规则命中情况调整首条规则权重，测试其对存活与均分的影响。")
     rule = child["rules"][0]
     rule["weight"] = rule["weight"] % 100 + 1
+    if "协议=patch" in lines:
+        return {"rationale": child["rationale"], "operations": [
+            {"op": "modify", "rule_id": rule["id"], "weight": rule["weight"]}]}
     return child
 
 
-def completion(content, finish="stop"):
+def completion(content, finish="stop", prompt_tokens=42):
+    text = content if isinstance(content, str) else "".join(part["text"] for part in content)
+    tokens = max(1, (len(text.encode("utf-8")) + 3) // 4)
     return {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish}],
-            "usage": {"prompt_tokens": 42, "completion_tokens": 23, "total_tokens": 65}}
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": tokens, "total_tokens": prompt_tokens + tokens}}
 
 
 def mock_reply(payload, number):
-    return 200, {}, completion(json.dumps(proposal(payload), ensure_ascii=False))
+    prompt_bytes = sum(len(m["content"].encode("utf-8")) for m in payload["messages"])
+    return 200, {}, completion(json.dumps(proposal(payload), ensure_ascii=False), prompt_tokens=(prompt_bytes + 3) // 4)
 
 
 def server(port=0, reply=mock_reply, expected_key=None):

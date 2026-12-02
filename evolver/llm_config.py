@@ -46,6 +46,9 @@ class LLMConfig:
     max_total_tokens: int = 100000
     json_mode: str = "auto"
     http_retries: int = 2
+    protocol: str = 'patch'
+    input_cost_per_1m: float = 0.0
+    output_cost_per_1m: float = 0.0
 
 
 def load_config(file_values, overrides, environ=None):
@@ -81,10 +84,15 @@ def load_config(file_values, overrides, environ=None):
     mode = values.get("LLM_JSON_MODE", "auto")
     if mode not in ("auto", "on", "off"):
         raise ValueError("LLM_JSON_MODE 需要 auto、on 或 off")
+    protocol = values.get("LLM_PROTOCOL", "patch")
+    if protocol not in ("patch", "full"):
+        raise ValueError("LLM_PROTOCOL 需要 patch 或 full")
     endpoint = url if url.endswith("/chat/completions") else url + "/chat/completions"
     return LLMConfig(endpoint, model, key,
                      number("LLM_TIMEOUT_SEC", 60, float, lambda n: n > 0),
                      number("LLM_MAX_TOKENS", 2048, int, lambda n: n >= 128),
                      number("LLM_TEMPERATURE", 0.7, float, lambda n: 0 <= n <= 2),
                      number("LLM_MAX_TOTAL_TOKENS", 100000, int, lambda n: n >= 0),
-                     mode, number("LLM_HTTP_RETRIES", 2, int, lambda n: 0 <= n <= 10))
+                     mode, number("LLM_HTTP_RETRIES", 2, int, lambda n: 0 <= n <= 10), protocol,
+                     number("LLM_INPUT_COST_PER_1M", 0, float, lambda n: n >= 0),
+                     number("LLM_OUTPUT_COST_PER_1M", 0, float, lambda n: n >= 0))

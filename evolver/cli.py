@@ -16,8 +16,7 @@ from .strategist import FaultInjectingStrategist, RandomMutator
 from .tournament import DEFAULT_ENGINE
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="AI 策略进化竞技场 · 离线演化")
+def shared_arguments(parser):
     parser.add_argument("--generations", type=int, default=5)
     parser.add_argument("--seeds-per-gen", type=int, default=12)
     parser.add_argument("--bench-seeds", type=int, default=16, help="每组固定基准种子数，0 关闭（0..500）")
@@ -29,19 +28,24 @@ def main(argv=None):
     parser.add_argument("--factions-per-match", type=int)
     parser.add_argument("--init-strategies", type=Path, nargs="+", default=BASELINES)
     parser.add_argument("--engine-bin", type=Path, default=DEFAULT_ENGINE)
-    parser.add_argument("--out-dir", type=Path)
-    parser.add_argument("--run-id")
     parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--no-save-replays", action="store_true")
-    parser.add_argument("--no-engine-validation", action="store_true")
+    parser.add_argument("--env-file", type=Path)
     rules = parser.add_mutually_exclusive_group()
     rules.add_argument("--rules-param", action="append", default=[], metavar="KEY=JSON")
     rules.add_argument("--rules-json", type=Path)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="AI 策略进化竞技场离线演化", allow_abbrev=False)
+    shared_arguments(parser)
+    parser.add_argument("--out-dir", type=Path)
+    parser.add_argument("--run-id")
+    parser.add_argument("--no-engine-validation", action="store_true")
     parser.add_argument("--inject-fault", default="none",
                         choices=("none", "retry_once", "always_invalid", *FaultInjectingStrategist.MODES))
     parser.add_argument("--fault-failures", type=int, help="每次繁殖先注入 N 次，再恢复正常")
     parser.add_argument("--mutator", choices=("random", "llm", "hybrid"), default="random")
-    parser.add_argument("--env-file", type=Path)
     parser.add_argument("--llm-base-url")
     parser.add_argument("--llm-model")
     parser.add_argument("--llm-timeout", dest="llm_timeout_sec")
@@ -50,12 +54,18 @@ def main(argv=None):
     parser.add_argument("--llm-max-total-tokens")
     parser.add_argument("--llm-json-mode", choices=("auto", "on", "off"))
     parser.add_argument("--llm-http-retries")
+    parser.add_argument("--llm-protocol", choices=("patch", "full"))
+    parser.add_argument("--llm-input-cost-per-1m")
+    parser.add_argument("--llm-output-cost-per-1m")
     parser.add_argument("--llm-slots", type=int, nargs="+")
     argv = sys.argv[1:] if argv is None else argv
-    if any(arg.split("=", 1)[0] == "--llm-api-key" for arg in argv):
+    if any(arg.split("=", 1)[0].replace("_", "-").lower() in ("--llm-api-key", "--api-key") for arg in argv):
         print("请通过环境变量或 .env 提供 LLM_API_KEY", file=sys.stderr)
         return 2
-    args = parser.parse_args(argv)
+    return execute(parser.parse_args(argv))
+
+
+def execute(args, credentials=None):
     pop = len(args.init_strategies)
     llm = None
     try:
@@ -63,7 +73,8 @@ def main(argv=None):
             raise ValueError("--llm-slots 仅适用于 hybrid，编号须在种群范围内")
         settings = dotenv(args.env_file) if args.env_file or args.mutator != "random" else {}
         if args.mutator != "random":
-            llm = load_config(settings, {k.upper(): v for k, v in vars(args).items() if k.startswith("llm_")})
+            options = {k.upper(): v for k, v in vars(args).items() if k.startswith("llm_")}
+            llm = load_config(settings, {**options, **(credentials or {})})
         params = read_json(args.rules_json) if args.rules_json else {}
         for entry in args.rules_param:
             key, value = entry.split("=", 1)
@@ -103,5 +114,7 @@ def main(argv=None):
               f"95% CI [{best['win_rate_ci95_low']:.2%}, {best['win_rate_ci95_high']:.2%}]。\n{root.resolve() / 'benchmark.json'}")
     if llm:
         usage = read_json(root / "llm_usage.json")
+        print(f"拒绝率 {usage['rejection_rate']:.2%}，均次补全 {usage['avg_completion_tokens']:.2f} Token，"
+              f"预计费用 USD {usage['estimated_cost']:.6f}。")
         print(f"请求 {usage['total_requests']} 次，累计 {usage['total_tokens']} Token。{root.resolve() / 'llm_usage.json'}")
     return 0

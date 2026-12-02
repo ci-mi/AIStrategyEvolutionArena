@@ -117,11 +117,15 @@
       ],
       "properties": {
         "generations": { "type": "integer", "minimum": 1, "maximum": 1000 },
-        "population_size": { "type": "integer", "minimum": 2, "maximum": 12 },
+        "population_size": { "type": "integer", "minimum": 2, "maximum": 64 },
         "factions_per_match": { "type": "integer", "minimum": 2, "maximum": 6 },
         "seeds_per_generation": { "type": "integer", "minimum": 1, "maximum": 500 },
-        "elite_count": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "elite_count": { "type": "integer", "minimum": 1, "maximum": 64 },
         "max_retries": { "type": "integer", "minimum": 0, "maximum": 20 },
+        "schedule_mode": {
+          "type": "string",
+          "enum": ["round_robin", "swiss", "sampled"]
+        },
         "rules_params": { "$ref": "#/$defs/rules_params_partial" },
         "llm_model": {
           "type": ["string", "null"],
@@ -166,7 +170,7 @@
         "strategy_id": { "$ref": "#/$defs/strategy_id" },
         "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "strategy_path": { "type": "string", "minLength": 1 },
-        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 63 },
         "color_hint": { "$ref": "#/$defs/hex_color" },
         "parent_ids": {
           "type": "array",
@@ -180,6 +184,7 @@
             "initial",
             "elite",
             "mutated",
+            "crossover",
             "llm",
             "fallback_parent",
             "fallback_baseline"
@@ -209,7 +214,9 @@
           "minItems": 16,
           "maxItems": 16,
           "items": { "type": "integer", "minimum": 0 }
-        }
+        },
+        "elo": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "elo_ci95": { "type": "number", "minimum": 0, "maximum": 5000 }
       }
     },
     "rule_diff_summary": {
@@ -248,7 +255,7 @@
         "diff_summary"
       ],
       "properties": {
-        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 63 },
         "parent_ids": {
           "type": "array",
           "maxItems": 8,
@@ -303,7 +310,7 @@
         "standings": {
           "type": "array",
           "minItems": 2,
-          "maxItems": 12,
+          "maxItems": 64,
           "items": { "$ref": "#/$defs/strategy_eval" }
         },
         "mutations": {
@@ -329,7 +336,7 @@
         "strategy_id": { "$ref": "#/$defs/strategy_id" },
         "strategy_name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "strategy_path": { "type": "string", "minLength": 1 },
-        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "lineage_slot": { "type": "integer", "minimum": 0, "maximum": 63 },
         "avg_score": { "type": "number", "minimum": 0 },
         "win_rate": { "type": "number", "minimum": 0, "maximum": 1 }
       }

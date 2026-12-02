@@ -27,6 +27,7 @@ const python=path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe
 const screenshotNames=[];
 const sampleStats='contracts/examples/sample_generation_stats.json';
 const staticApiRequests=[];
+let missingUsage=false, usageRequests=0;
 let missing=false, missingStrategy=null, missingBenchmark=false, corruptBenchmark=false, benchmarkRequests=0;
 const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
@@ -35,9 +36,10 @@ const server=createServer(async(req,res)=>{
     const directory = pathname.startsWith('/fixture/') ? path.join(run,pathname.slice(9)) : path.join(root,pathname.slice(1));
     if (pathname.endsWith('/') && pathname!=='/viewer/' &&
         (['/','/contracts/examples/','/engine/','/engine/build/','/engine/build/reproducibility/'].includes(pathname) ||
-         /^\/fixture\/(?:replays\/|gen_\d+\/(?:strategies\/)?)?$/.test(pathname))) {
+         /^\/fixture\/(?:ab\/(?:[\w-]+\/)?)?(?:replays\/|gen_\d+\/(?:strategies\/)?)?$/.test(pathname))) {
         const entries=await readdir(directory,{withFileTypes:true});
         const names=entries.filter(f=>pathname+f.name!==missingStrategy &&
+            !(missingUsage && f.name==='llm_usage.json') &&
             !(missingBenchmark && pathname+f.name==='/fixture/benchmark.json') && !(missing && pathname+f.name==='/'+realPath))
             .map(f=>encodeURIComponent(f.name)+(f.isDirectory()?'/':''));
         res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end('<title>Directory listing for '+pathname+
@@ -47,7 +49,11 @@ const server=createServer(async(req,res)=>{
     const name=pathname==='/viewer/' ? 'viewer/index.html' : pathname.slice(1);
     const permitted=/^viewer\/(?:index\.html|[\w-]+\.css|src\/[\w-]+\.js)$/.test(name)
         || [realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
-        || /^fixture\/(?:(?:generation_stats|benchmark)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
+        || /^fixture\/(?:ab\/(?:[\w-]+\/)?)?(?:(?:generation_stats|benchmark|ab_report|llm_usage|lineage_memory)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
+    if (name==='fixture/llm_usage.json') {
+        usageRequests++;
+        if (missingUsage) {res.writeHead(404).end();return;}
+    }
     if (name==='fixture/benchmark.json') {
         benchmarkRequests++;
         if (missingBenchmark) {res.writeHead(404).end();return;}
@@ -341,6 +347,7 @@ async function checkLiveStudio() {
     assert.equal(matchConfig.rules_params.max_ticks,40);
 
     await click('studio-mode');
+    assert(await evaluate(el('protocol-field')+'.hidden'));
     const runId='browser_random';
     await setField('evo','run_id',runId);
     await setField('evo','generations',2);
@@ -421,7 +428,9 @@ const tempRoot=path.resolve(tmpdir());
 const run=await mkdtemp(path.join(tempRoot,'arena-browser-'));
 try {
     const fixture=spawnSync(python,['-B','-c',[
-        'import sys, threading',
+        'import sys, os, threading',
+        'from pathlib import Path',
+        'from evolver.ab_eval import main as compare',
         'from evolver.mock_server import server',
         'from evolver.cli import main',
         'with server() as mock:',
@@ -429,10 +438,13 @@ try {
         '    thread.start()',
         '    try:',
         '        code = main(["--mutator","hybrid","--llm-base-url",f"http://127.0.0.1:{mock.server_port}/v1","--llm-model","browser-mock","--out-dir",sys.argv[1],"--generations","3","--seeds-per-gen","2","--bench-seeds","4","--rules-param","max_ticks=25","--run-id","viewer_mock"])',
+        '        if not code:',
+        '            os.environ["LLM_BASE_URL"] = f"http://127.0.0.1:{mock.server_port}/v1"',
+        '            code = compare(["--models","browser-mock","--protocols","patch","--include-random","--generations","2","--seeds-per-gen","1","--bench-seeds","1","--rules-param","max_ticks=10","--out-dir",str(Path(sys.argv[1])/"ab")])',
         '    finally:',
         '        mock.shutdown()',
         '    sys.exit(code)'
-    ].join('\n'),run],{cwd:root,encoding:'utf8',env:{...process.env,LLM_API_KEY:'',LLM_MAX_TOTAL_TOKENS:'100000',PYTHONIOENCODING:'utf-8'}});
+    ].join('\n'),run],{cwd:root,encoding:'utf8',env:{...process.env,LLM_API_KEY:'',LLM_PROTOCOL:'patch',LLM_INPUT_COST_PER_1M:'0',LLM_OUTPUT_COST_PER_1M:'0',LLM_MAX_TOTAL_TOKENS:'100000',PYTHONIOENCODING:'utf-8'}});
     assert.equal(fixture.status,0,fixture.stderr);
     const stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
 
@@ -671,6 +683,13 @@ try {
         assert(title.endsWith(label+' '+cell),title);
     }
     await until(el('overview')+'.textContent.includes("基准最佳")');
+    await until('!'+el('llm-dashboard')+'.hidden && !'+el('lineage-memory')+'.hidden');
+    assert((await content('usage-metrics')).includes('补丁协议') && (await content('usage-metrics')).includes('达标'));
+    assert((await content('hybrid-slots')).includes('随机槽位'));
+    assert((await content('lineage-memory')).includes('Gen') || (await content('lineage-memory')).includes('规则变化'));
+    const receipt=JSON.parse(await readFile(path.join(run,'llm_usage.json'),'utf8'));
+    await evaluate(el('output-price')+'.value="2";'+el('output-price')+'.dispatchEvent(new Event("input"))');
+    assert.equal(await content('local-cost'),'本地估算 USD '+(2*receipt.completion_tokens/1e6).toFixed(6));
     assert(await evaluate('!!document.querySelector("#benchmark-curve polygon")'));
     assert.equal(await evaluate(el('benchmark-rows')+'.children.length'),6);
     await change('benchmark-series','vs_baselines_duel');
@@ -692,6 +711,7 @@ try {
     assert((await content('rule-details')).includes((expected.added[0]??expected.removed[0]??expected.modified[0]).id));
     assert.deepEqual(JSON.parse(await download('export-strategy',after.strategy_id+'.json')),await strategyFile(after));
     const md=await download('export-report',stats.run_id+'_report.md');
+    assert(md.includes('LLM 成本与健康统计'));
     assert(md.includes('固定基准评测与置信区间') && md.includes('Wilson 95% CI'));
     assert(md.includes('最终冠军') && md.includes(after.strategy_id) && md.includes('各代排行'));
     await pickMatrix(0,0); assert.equal(await evaluate(el('compare-target')+'.value'),'auto');
@@ -733,7 +753,8 @@ try {
     assert((await content('overview')).includes('browser-mock'));
     corruptBenchmark=false;
     missingBenchmark=true;
-    const requestsBeforeMissing=benchmarkRequests;
+    const requestsBeforeMissing=benchmarkRequests, usageBeforeMissing=usageRequests;
+    missingUsage=true;
     // Reload a partially copied run: the index remains valid while one companion is absent.
     missingStrategy='/fixture/'+stats.generations[1].standings[index].strategy_path;
     await send('Page.navigate',{url:url+'?stats=../fixture/generation_stats.json'});
@@ -749,6 +770,9 @@ try {
     assert(await evaluate(el('benchmark-section')+'.hidden'));
     assert(!(await content('overview')).includes('基准最佳'));
     assert.equal(benchmarkRequests,requestsBeforeMissing,'missing benchmark must never issue a file request');
+    assert(await evaluate(el('llm-dashboard')+'.hidden'));
+    assert.equal(usageRequests,usageBeforeMissing);
+    missingUsage=false;
     missingBenchmark=false;
     missingStrategy=null;
     await click('sample-stats');
@@ -775,6 +799,21 @@ try {
     assert(!localReport.includes('固定基准评测与置信区间'));
     await click('watch');
     assert((await content('status')).includes(stats.generations[2].representative_replay));
+    assert(await evaluate(el('llm-dashboard')+'.hidden && '+el('lineage-memory')+'.hidden'));
+    await send('Page.navigate',{url:url+'?ab=../fixture/ab/ab_report.json'});
+    await until(el('ab-section')+' && !'+el('ab-section')+'.hidden && '+el('ab-section')+'.querySelectorAll("svg").length===2');
+    assert((await content('ab-section')).includes('Wilson 95%'));
+    await checkTypeScale('Desktop A/B');
+    await metrics(390,844,2);
+    assert(await evaluate('document.documentElement.scrollWidth<=390'));
+    await checkTypeScale('Mobile A/B DPR2');
+    await evaluate('document.querySelector("#ab-section button").click()');
+    await until('!'+el('stats-content')+'.hidden && '+el('overview')+'.textContent.includes("model1-patch")');
+    await evaluate(`(async()=>{const dt=new DataTransfer();dt.items.add(new File([await (await fetch('../fixture/ab/ab_report.json')).text()], 'comparison.json'));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt}))})()`);
+    await until('!'+el('ab-section')+'.hidden && '+el('ab-section')+'.querySelector("button").disabled');
+    assert((await content('ab-section')).includes('HTTP'));
+    await metrics(1280,800,1);
+    console.log('T09 dashboard, local pricing, lineage, missing sidecar requests=0, A/B CI and child navigation passed');
     assert.deepEqual(errors,[],'analysis console and runtime');
     console.log('Hybrid run: chart, legend, selection, audit, parent and child Diff, autoplay, sample, local and corrupt drop passed; console errors=0, uncaught=0');
     console.log('Validated run: '+run);

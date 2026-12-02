@@ -1,6 +1,6 @@
 import {optionalArtifacts} from './optional_artifacts.js';
 import {buildEvolutionReport, downloadFile} from './report_export.js';
-import {lineageSeries, formatMetric, metricNames, parseBenchmark} from './stats_parser.js';
+import {lineageSeries, formatMetric, metricNames, parseBenchmark, parseLLMUsage, parseLineageMemory} from './stats_parser.js';
 import {ruleDiff, conditionDiff} from './rule_diff.js';
 import {createFactionBadge, getFactionStyle} from './factions.js';
 
@@ -72,7 +72,125 @@ function overview(stats, benchmark) {
     $('overview').replaceChildren(context, metrics);
 }
 
-export function evolutionView({watch, status}) {
+function dataTable(headers, rows) {
+    const wrap = element('div', undefined, 'evo-table');
+    const table = element('table'), head = table.createTHead().insertRow(), body = table.createTBody();
+    for (const label of headers) head.append(element('th', label));
+    for (const values of rows) {
+        const tr = body.insertRow();
+        for (const value of values) {
+            const cell = tr.insertCell();
+            cell.append(value ?? '—');
+        }
+    }
+    wrap.append(table);
+    return wrap;
+}
+
+function renderUsage(u, stats) {
+    const metrics = $('usage-metrics');
+    metrics.replaceChildren();
+    for (const [label, value] of [
+        ['协议 / 模型', (u.protocol === 'patch' ? '补丁协议' : '全量 JSON') + ' / ' + u.model],
+        ['请求',u.total_requests], ['一次通过率',rate(u.first_try_accept_rate)],
+        ['校验拒绝率',rate(u.rejection_rate) + (u.rejection_rate < .1 ? ' 达标' : ' 告警')],
+        ['均次补全 Token',u.avg_completion_tokens], ['累计 Token',u.total_tokens],
+        ['平均耗时',u.avg_latency_ms.toFixed(1) + ' ms'], ['估算费用','USD ' + u.estimated_cost.toFixed(6)]]) {
+        const card = element('dl', undefined, 'evo-kpi');
+        card.append(element('dt',label), element('dd',value));
+        metrics.append(card);
+    }
+    const input = $('input-price'), output = $('output-price');
+    input.value = u.pricing.input_per_1m;
+    output.value = u.pricing.output_per_1m;
+    function recalculate() {
+        const prices = [input.valueAsNumber, output.valueAsNumber];
+        const cost = (u.prompt_tokens * prices[0] + u.completion_tokens * prices[1]) / 1e6;
+        $('local-cost').textContent = prices.every(p => Number.isFinite(p) && p >= 0) && Number.isFinite(cost) ?
+            '本地估算 USD ' + cost.toFixed(6) : '请输入有限非负单价';
+    }
+    input.oninput = output.oninput = recalculate;
+    recalculate();
+    $('usage-generations').replaceChildren(dataTable(['代','请求','拒绝','输入 Token','补全 Token','总 Token','耗时 ms','费用 USD'],
+        u.by_generation.map(r => [r.generation,r.requests,r.rejections,r.prompt_tokens,r.completion_tokens,r.total_tokens,
+            r.latency_ms,r.estimated_cost.toFixed(6)])));
+    const hybrid = $('hybrid-slots');
+    hybrid.replaceChildren();
+    if (stats.mutator_mode === 'hybrid') {
+        const originById = new Map(stats.generations[0].standings.map(r => [r.strategy_id, r.origin]));
+        const rows = [];
+        for (const g of stats.generations.slice(1)) {
+            for (const r of g.standings) {
+                const effective = r.origin === 'elite' ? (originById.get(r.strategy_id) ?? r.origin) : r.origin;
+                originById.set(r.strategy_id, effective);
+                rows.push({effective, row: r});
+            }
+        }
+        const values = [['LLM 槽位','llm'],['随机槽位','mutated']].map(([label,origin]) => {
+            const group = rows.filter(item => item.effective === origin).map(item => item.row);
+            const mean = key => group.reduce((s,r) => s + r[key],0) / group.length;
+            return group.length ? [label,group.length,rate(mean('win_rate')),mean('avg_score').toFixed(2),
+                Math.min(...group.map(r => r.rank))] : [label,0,'—','—','—'];
+        });
+        hybrid.append(dataTable(['非初始代槽位','样本数','平均胜率','均分','最佳排名'],values));
+    }
+    $('llm-dashboard').hidden = false;
+}
+
+const verdictNames = {improved:'有效',regressed:'退化',flat:'持平',fallback:'回退',elite_kept:'精英'};
+function renderMemory(memory, slot) {
+    const panel = $('lineage-memory'), entries = memory?.slots[slot] ?? [];
+    panel.hidden = !entries.length;
+    if (!entries.length) return panel.replaceChildren();
+    panel.replaceChildren(element('h3','槽位 ' + slot + ' 的跨代经验'),dataTable(['代','判定','规则变化','分数变化','胜率变化'],
+        entries.map(r => [r.generation,element('span',verdictNames[r.verdict],'origin'),
+            r.changed_rules.join('，') || r.diff_summary,r.score_delta.toFixed(2),(100*r.win_rate_delta).toFixed(2)+' 个百分点'])));
+}
+
+function renderAB(report, source, indexed, openStats) {
+    const section = $('ab-section'), cfg = report.shared_config;
+    section.replaceChildren(element('h2','多臂固定基准评测'),element('p','演化种子 ' + cfg.evolution_seed +
+        '，共 ' + cfg.generations + ' 代，每组 ' + cfg.bench_seeds + ' 个固定基准种子'));
+    const format = m => m ? rate(m.win_rate) + ' ' + interval(m) : '未评测';
+    const read = source ? optionalArtifacts(source,indexed) : null;
+    const rows = [];
+    if (cfg.bench_seeds) section.append(element('h3','最终主基准胜率与 Wilson 95% 置信区间'));
+    for (const a of report.arms) {
+        const m = a.final_primary;
+        if (m) {
+            const block = element('div', undefined, 'ab-interval');
+            const plot = svg('svg',{role:'img','aria-label':a.label + ' ' + format(m)});
+            const x = n => (2 + 96*n) + '%';
+            const line = (x1,x2,y1,y2,cls) => svg('line',{x1,x2,y1,y2,class:cls});
+            plot.append(line(x(0),x(1),14,14,'evo-gridline'),
+                line(x(m.win_rate_ci95_low),x(m.win_rate_ci95_high),14,14,'benchmark-line'),
+                ...[m.win_rate_ci95_low,m.win_rate_ci95_high].map(n => line(x(n),x(n),8,20,'benchmark-line')),
+                svg('circle',{cx:x(m.win_rate),cy:14,r:4,fill:'currentColor'}));
+            block.append(element('span',a.label),plot,element('span',format(m)));
+            section.append(block);
+        }
+        const button = element('button','查看详情');
+        button.disabled = !source;
+        button.title = a.stats_path;
+        if (source) {
+            const url = artifactURL(a.stats_path,source);
+            button.onclick = () => openStats(url,read);
+        }
+        rows.push([a.label,a.mutator,a.protocol ?? '—',a.model ?? '—',format(a.final_primary),format(a.best_primary),
+            a.monotonic_gain == null ? '—' : rate(a.monotonic_gain),rate(a.rejection_rate),a.avg_completion_tokens,
+            a.total_tokens,a.avg_latency_ms.toFixed(1),a.estimated_cost.toFixed(6),button]);
+    }
+    section.append(dataTable(['实验臂','模式','协议','模型','最终胜率 [95% CI]','最佳胜率 [95% CI]','增益','拒绝率',
+        '均次补全 Token','总 Token','耗时 ms','费用 USD','子运行'],rows));
+    for (const a of report.arms.filter(a => a.hybrid_slot_comparison)) {
+        section.append(element('h3',a.label + ' 槽位对照'),dataTable(['槽位','样本','平均胜率','均分','最佳排名','最终代同基准 [95% CI]'],
+            Object.entries(a.hybrid_slot_comparison).map(([k,r]) => [k === 'llm' ? 'LLM' : '随机',r.count,
+                r.count ? rate(r.avg_win_rate) : '—',r.avg_score,r.best_rank,format(r.primary_benchmark)])));
+    }
+    if (!source) section.append(element('p','请通过 HTTP 打开报告以访问子目录中的策略详情。'));
+}
+
+export function evolutionView({watch, status, openStats}) {
     let stats, source, readArtifact, generation, slot, revision = 0;
     const hidden = new Set(), files = new Map();
     const selected = () => stats.generations[generation];
@@ -84,7 +202,7 @@ export function evolutionView({watch, status}) {
     const current = () => rowAt(generation, slot);
     let chartWidth = 0;
 
-    let benchmark, loadId = 0, benchmarkSchema;
+    let usage, memory, benchmark, loadId = 0, benchmarkSchema;
     const benchChart = $('benchmark-curve');
 
     function benchmarkCurve() {
@@ -465,6 +583,7 @@ export function evolutionView({watch, status}) {
             for (const [kind,label] of diffKinds)
                 summary.append(element('span', label + ' / ' + (mutation.diff_summary[kind+'_rules'].join(', ') || '无'), kind));
         }
+        renderMemory(memory,slot);
         reportDetails = details(row, mutation);
     }
     $('metric').onchange = () => {curve(); renderMatrix();};
@@ -477,7 +596,7 @@ export function evolutionView({watch, status}) {
     };
     $('export-report').onclick = async () => {
         const name = stats.run_id + '_report.md';
-        const report = buildEvolutionReport(stats,generation,slot,await reportDetails,benchmark);
+        const report = buildEvolutionReport(stats,generation,slot,await reportDetails,benchmark,usage);
         downloadFile(name,'text/markdown;charset=utf-8',report);
         status('已导出分析报告 ' + name);
     };
@@ -487,10 +606,33 @@ export function evolutionView({watch, status}) {
         if (!source) return status('请拖入本代回放文件 '+path);
         try { watch(artifactURL(path,source),readArtifact); } catch (error) { status(error.message,true); }
     };
-    return (nextStats, url, indexed) => {
+    async function loadCompanion(id, read, url, filename, parse, accept) {
+        let response;
+        try { response = await read(artifactURL(filename,url)); } catch { return; }
+        try {
+            const data = parse(await response.text());
+            if (id === loadId) accept(data);
+        } catch (error) {
+            if (id === loadId) status(filename + ' 未载入：' + error.message);
+        }
+    }
+    function showStats(nextStats, url, indexed) {
         stats = nextStats; source = url; readArtifact = url ? optionalArtifacts(url,indexed) : null;
         ++loadId;
-        benchmark = null;
+        benchmark = usage = memory = null;
+        $('ab-section').hidden = $('llm-dashboard').hidden = true;
+        if (url && indexed && stats.mutator_mode !== 'random') {
+            loadCompanion(loadId,readArtifact,url,'llm_usage.json',parseLLMUsage,data => {
+                if (data.model !== stats.config.llm_model) throw Error('模型与当前运行不符');
+                usage = data;
+                renderUsage(usage,stats);
+            });
+            loadCompanion(loadId,readArtifact,url,'lineage_memory.json',parseLineageMemory,data => {
+                if (data.run_id !== stats.run_id) throw Error('经验与当前运行不符');
+                memory = data;
+                renderMemory(memory,slot);
+            });
+        }
         $('benchmark-section').hidden = true;
         $('benchmark-series').value = 'primary_metrics';
         if (url && indexed) loadBenchmark(loadId, readArtifact, url);
@@ -505,5 +647,13 @@ export function evolutionView({watch, status}) {
         renderMatrix();
         select(0, stats.generations[0].standings[0].lineage_slot);
         curve();
-    };
+    }
+    function showAB(report, url, indexed) {
+        renderAB(report,url,indexed,openStats);
+        ++loadId;
+        ++revision;
+        $('stats-empty').hidden = $('stats-content').hidden = true;
+        $('ab-section').hidden = false;
+    }
+    return {showStats,showAB};
 }

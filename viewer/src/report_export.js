@@ -4,7 +4,7 @@ const kinds = [['added', '新增'], ['removed', '删除'], ['modified', '修改'
 const escapeText = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;')
     .replaceAll('>','&gt;').replace(/[\\`*_\[\]|]/g, '\\$&').replace(/[\r\n]+/g, ' ');
 
-export function buildEvolutionReport(stats, selectedGen, selectedSlot, diffContext = {}, benchmark = null) {
+export function buildEvolutionReport(stats, selectedGen, selectedSlot, diffContext = {}, benchmark = null, usage = null) {
     const gen = stats.generations[selectedGen];
     const row = gen.standings.find(r => r.lineage_slot === selectedSlot);
     const mutation = gen.mutations.find(m => m.lineage_slot === selectedSlot);
@@ -56,6 +56,14 @@ export function buildEvolutionReport(stats, selectedGen, selectedSlot, diffConte
                 '[' + pct(m.win_rate_ci95_low) + ', ' + pct(m.win_rate_ci95_high) + ']',
                 g.vs_hall_of_fame?.regression_alerts.join('，') || '无'].join(' | ') + ' |');
         }
+    }
+    if (usage) {
+        lines.push('', '## LLM 成本与健康统计', '',
+            '- 协议 / 模型：' + usage.protocol + ' / ' + escapeText(usage.model),
+            '- 请求数：' + usage.total_requests + '，一次通过率 ' + (usage.first_try_accept_rate * 100).toFixed(2) +
+            '%，校验拒绝率 ' + (usage.rejection_rate * 100).toFixed(2) + '%',
+            '- 均次补全 ' + usage.avg_completion_tokens + ' Token，累计 ' + usage.total_tokens + ' Token',
+            '- 平均耗时 ' + usage.avg_latency_ms.toFixed(2) + ' ms，预计费用 USD ' + usage.estimated_cost.toFixed(6));
     }
     return lines.join('\n').replaceAll('\u00b7',' / ') + '\n';
 }
