@@ -1,6 +1,24 @@
-# T13 本机验收记录
+# T13 验收记录
 
-2026-12-05，Windows x64，分支 `main`。本机三个交付块均已执行。五个离线配对种子、三个真实模型配对种子均未检出显著胜率提升。2.0 真实模型校验拒绝率为 0/12。600 单位下 Canvas 连续绘制的 P95 为 9.90 ms。GitHub 仓库尚未创建，远端 CI 和架构师独立验收待办。
+2026-12-05，Windows x64，分支 `main`。本机三个交付块均已执行。五个离线配对种子、三个真实模型配对种子均未检出显著胜率提升。2.0 真实模型校验拒绝率为 0/12。600 单位下 Canvas 连续绘制的 P95 为 9.90 ms。架构师已复核本机代码、统计实证和渲染压测。远端运行结果见下节。
+
+## 远端 CI 验收
+
+2026-12-05，GitHub Actions 在 `windows-latest` 上分别验证了基线 `cd28369` 和任务单归档提交 `acf90c2`。两轮均由 `main` 推送触发，首次尝试即成功，沿用仓库原有工作流和 SDK 安装脚本。[基线 CI #1](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47516844668)、[任务单归档 CI #2](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47517109504)
+
+| 远端步骤 | 基线 CI #1 | 归档 CI #2 |
+| --- | --- | --- |
+| Windows 环境、检出、Python 3.10、Node 22、依赖安装 | 通过 | 通过 |
+| 七份 JSON Schema 与示例校验 | 通过 | 通过 |
+| MSVC 19.52.37029.0 x64 Release 构建、CTest | 13/13 | 13/13 |
+| pytest | 191/191 | 191/191 |
+| 冷启动安装并构建 Emscripten 3.1.74 WASM | 通过 | 通过 |
+| Viewer 源码及测试脚本语法检查 | 通过 | 通过 |
+| Node 五套单测，含原生/WASM 回放与摘要 SHA256 | 69/69，0 跳过，12 种子一致 | 69/69，0 跳过，12 种子一致 |
+| 无头 Chromium `--long`、5000 Tick 回放、Studio 端到端 | 通过，静态 API 请求与控制台错误均为 0 | 通过，静态 API 请求与控制台错误均为 0 |
+| 600 单位 Canvas 60 帧 P95（含像素读回） | 19.90 ms/frame | 18.80 ms/frame |
+
+两轮托管 runner 的同步绘制 P95 均高于 16.6 ms/frame。此指标在 CI 中记录，未设为失败断言。本机验收口径和已通过的性能基线见第 3 节。
 
 ## 1. 代码与契约检查
 
@@ -60,7 +78,7 @@ All contract schemas and examples validated successfully.
 
 - 带 `&` 等特殊字符的路径由构建脚本临时映射盘符；SDK 实体路径含这些字符时另设带版本的 `EM_CACHE`。本机在该路径和已有系统库缓存中重新编译、链接成功，产物与提交一致。
 - 没有跨作业的 `actions/cache`，首次全新 runner 需要下载 SDK 并生成系统库。预置无效的 `EMSDK` 会让脚本提前退出；无可用映射盘符时也会明确失败。`windows-latest`、实际 MSVC 和浏览器补丁版本随镜像变化，Emscripten 版本由脚本单独固定。
-- 远端流程对比本轮重建的 WASM 与 MSVC 的行为。仓库分发二进制与本机重建的字节一致性另行用 SHA256 和 Git 差异核对。本机 `git remote` 输出为空。
+- 远端流程对比本轮重建的 WASM 与 MSVC 的行为。仓库分发二进制与本机重建的字节一致性另行用 SHA256 和 Git 差异核对。本机初验时 `git remote` 输出为空。
 
 ## 2. 编译结果
 
@@ -349,7 +367,7 @@ Real Studio: 3 baseline strategies, 32x32 match autoplay, two random generations
 
 ## 4. 未决风险或偏差
 
-- 用户确认当前没有 GitHub 仓库。`main` 上的本地提交可供架构师独立验收，远端 runner 冷启动和连续绿灯尚无运行记录。
+- GitHub 托管 runner 的帧耗时受宿主硬件和运行负载影响。上表列出同一工况的远端观测值，架构师在本机验收的 P95 为 9.90 ms/frame。
 - 五对离线种子与三对真实模型种子均已达到任务规定的最小数量。小样本和单一固定留出面板限制了精度，实验 B 的输出还受供应商采样影响。
 - 真实模型拒绝率门槛按每臂汇总评估。v1 有一组单独超标。B 保留在线基准缓存，2028 种子下 v2 的验证实际对局较少，细目见表。缓存差异只影响 B 的实际验证开销；A 两臂预算逐项相等。
 - Canvas 测量反映本机无头 Chromium 的同步绘制口径。桌面和移动布局另行回归；移动设备 GPU 耗时及跨机帧率尚无实测。
