@@ -133,3 +133,11 @@ foreach ($mode in 'retry_once','broken_json','always_invalid','duplicate_id','ex
 `--schedule-mode sampled` 使用确定性置换环；`--map-elites`（也可写 `--enable-qd`）逐代保存 8×8 行为网格和对应策略文件的位置与 SHA256，默认启用 0.35 交叉率。显式 `--crossover-rate 0` 关闭交叉。Elo 按谱系槽位跨代累计，每场先冻结全体评分，再汇总两两更新。`elo_ci95` 是按场次 Elo 变动样本方差估计的均值 95% 半宽。默认三槽离线运行保持原有产物格式。
 
 `python -m evolver.migrator old.json --out new.json` 按 SPEC §4.4 迁移独立策略。未指定 `--strategy-version` 时沿用父代版本。
+
+### 多种子配对评测
+
+`python -m evolver.ab_eval` 保留原有单种子模式。加 `--evolution-seeds 2026,2027,2028`（1 至 32 个独立 uint64）、`--holdout-bench-seeds 32 --holdout-bench-seed 20261205` 或显式 `--bootstrap-samples 2000` 可输出配对报告。固定基准逐代评价训练冠军。留出集仅在训练结束后评价末代冠军和固定基准最佳冠军，使用相同对手及独立对局种子。留出样本量为零时关闭留出评测。缺少固定基准时仅评价末代冠军。
+
+`--arms-json` 中每臂可覆盖 `population_size`、`seeds_per_gen`、`schedule_mode`、`strategy_version`、`map_elites`、`crossover_rate`。离线 `--fixed-budget` 对每代冠军重新执行冻结基准，关闭名人堂，逐臂核对训练、基准和留出实际场次。LLM 模式沿用原有逐代在线基准反馈。`--baseline-arm ID` 指定配对参照，默认首臂。
+
+`ab_report.json` 和 `ab_report.md` 以演化种子为配对单位，记录主基准与留出独胜率、跨种子样本标准差和平均分。每个配对差重采样时等权，固定随机种子 0，按线性插值得到 2.5% 与 97.5% 分位数。双侧精确符号检验剔除平局；全平局时 p=1。只有 p<0.05 且区间同向排除零才判显著。单个种子的样本标准差为空。JSON 保留各臂实际场数、冠军路径和计数。运行配方与实测数据见 [T13 验收记录](../docs/T13_ACCEPTANCE.md)。

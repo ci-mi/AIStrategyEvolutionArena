@@ -94,3 +94,131 @@ def test_hybrid_comparison_preserves_elite_creator_attribution():
     comp = hybrid_comparison(stats, None, None)
     assert comp["llm"]["count"] == 2 and comp["llm"]["best_rank"] == 1 and comp["llm"]["avg_score"] == 210.0
     assert comp["random"]["count"] == 2 and comp["random"]["best_rank"] == 2
+
+@pytest.mark.parametrize("values, expected", [
+    ([0., 0.], (0, 0, 2, 1., "无显著差异")),
+    ([.25], (1, 0, 0, 1., "无显著差异")),
+    ([.25]*5, (5, 0, 0, .0625, "无显著差异")),
+    ([.25]*6 + [0.], (6, 0, 1, .03125, "显著提升")),
+    ([-.25]*6, (0, 6, 0, .03125, "显著退化")),
+    ([.5, -.5], (1, 1, 0, 1., "无显著差异")),
+])
+def test_paired_statistics(values, expected):
+    from evolver.ab_eval import paired_stats
+    observed = paired_stats(values, 2000)
+    assert observed == paired_stats(values, 2000)
+    assert tuple(observed[k] for k in ("positive", "negative", "ties", "sign_p", "conclusion")) == expected
+    assert observed["ci95"][0] <= observed["mean"] <= observed["ci95"][1]
+    if len(set(values)) == 1:
+        assert observed["ci95"] == [values[0], values[0]]
+
+
+@pytest.mark.parametrize("flags", [
+    ["--evolution-seeds", s] for s in ("", "1,", "1,01", "-1", "1.5", str(2**64),
+                                       ",".join(map(str, range(33))))
+] + [["--holdout-bench-seeds", "501"], ["--holdout-bench-seed", "-1"],
+     ["--bootstrap-samples", "0"], ["--bootstrap-samples", "100001"],
+     ["--evolution-seed", "-1"], ["--baseline-arm", "missing"],
+     ["--holdout-bench-seeds", "3", "--holdout-bench-seed", "20260808"],
+     ["--holdout-bench-seeds", "1", "--holdout-bench-seed", "2026"],
+     ["--holdout-bench-seeds", "1", "--holdout-bench-seed", str((2026+0x9E3779B97F4A7C15)%(2**64))]])
+def test_panel_rejects_invalid_before_training(tmp_path, flags):
+    arms = tmp_path/"arms.json"
+    arms.write_text('[{"id":"r","mutator":"random"}]')
+    dest = tmp_path/"out"
+    assert main(["--out-dir",str(dest),"--arms-json",str(arms),*flags]) == 2
+    assert not dest.exists()
+
+
+def test_panel_native_determinism_and_holdout(tmp_path):
+    from evolver.tournament import MASK, seeds_for
+    arms = tmp_path/"arms.json"
+    arms.write_text(json.dumps([dict(id=k, mutator="random", strategy_version=v)
+                                for k,v in (("v1","1.0.0"), ("v2","2.0.0"))]))
+    reports = []
+    for workers in (1, 4):
+        dest = tmp_path/str(workers)
+        assert main(["--arms-json",str(arms),"--out-dir",str(dest),"--workers",str(workers),
+                     "--evolution-seeds",f"0,{MASK}","--baseline-arm","v2","--fixed-budget",
+                     "--bench-seeds","1","--holdout-bench-seeds","2","--generations","2",
+                     "--seeds-per-gen","1","--rules-param","max_ticks=10"]) == 0
+        report = read_json(dest/"ab_report.json")
+        assert report["evolution_seeds"] == [0,MASK]
+        assert report["paired"][0]["baseline"] == "v2"
+        assert "Bootstrap 95% CI" in (dest/"ab_report.md").read_text(encoding="utf8")
+        for run in report["runs"]:
+            for row in run["arms"]:
+                stats = read_json(dest/row["stats_path"])
+                assert stats["evolution_seed"] == run["evolution_seed"]
+                assert row["budget"] == dict(training=2,validation=12,holdout=24)
+                assert set(row["holdout"]) == {"best","final"}
+                assert row["holdout"]["best"]["strategy_path"] == row["best_primary"]["strategy_path"]
+                assert row["holdout"]["final"]["matches"] == 6
+                for gen in stats["generations"]:
+                    assert set(gen["seeds"]).isdisjoint(report["holdout_seeds"])
+        assert report["holdout_seeds"] == seeds_for(20261205,0,2)
+        assert set(report["benchmark_seeds"]).isdisjoint(report["holdout_seeds"])
+        reports.append((report,(dest/"ab_report.md").read_bytes()))
+    assert reports[0] == reports[1]
+
+
+def test_patch_version_panel_and_audit(tmp_path,monkeypatch):
+    from evolver.ab_eval import feature_set
+    assert feature_set({"conditions":[{"metric":"SELF_STATE"}],"condition_groups":[
+        [{"metric":"NEAREST_ENEMY_DIR"}], [{"metric":"SELF_REG"}]],"action":{"type":"FOLLOW"}}) == {
+        "state_register","direction","condition_groups","multi_group_or","guard_follow"}
+    assert feature_set({"conditions":[],"condition_groups":[[{"metric":"SELF_ENERGY"}]],
+                        "action":{"type":"MOVE"}}) == {"condition_groups"}
+    root = tmp_path/"output"
+    key = uuid4().hex
+    monkeypatch.setenv("LLM_API_KEY",key)
+    with endpoint(expected_key=key) as (url, requests):
+        arms = [dict(id="llm-"+n,mutator="llm",strategy_version=n+".0.0",llm_protocol="patch",
+                     llm_model="mock",llm_base_url=url) for n in ("1","2")]
+        path = tmp_path/"arms.json"
+        path.write_text(json.dumps(arms))
+        assert main(["--arms-json",str(path),"--out-dir",str(root),"--evolution-seed","0",
+                     "--holdout-bench-seeds","1","--bench-seeds","1","--generations","2",
+                     "--seeds-per-gen","1","--rules-param","max_ticks=10"]) == 0
+        assert requests
+    report = read_json(root/"ab_report.json")
+    assert report["evolution_seeds"] == [0]
+    for row in report["runs"][0]["arms"]:
+        assert row["usage"]["successes"] > 0 and row["usage"]["completion_tokens"] > 0
+        audit = row["feature_audit"]
+        assert audit["champion_samples"] == 1 and audit["matched_decisions"] > 0
+        assert all(0 <= f["hit_share"] <= 1 for f in audit["features"].values())
+    assert key not in (root/"ab_report.json").read_text(encoding="utf8")
+
+
+def test_audit_uses_executed_rule_counts_and_checks_survival(tmp_path):
+    from evolver.ab_eval import feature_audit
+    gene = {"rules":[{"id":"escort","conditions":[{"metric":"SELF_STATE"}],
+                      "condition_groups":[[{"metric":"NEAREST_ALLY_DIR"}], [{"metric":"SELF_REG"}]],
+                      "action":{"type":"FOLLOW"}},
+                     {"id":"stay","conditions":[],"action":{"type":"IDLE"}}]}
+    (tmp_path/"gene.json").write_text(json.dumps(gene))
+    leader = {"strategy_id":"lead","origin":"llm","strategy_path":"gene.json"}
+    generations = [{}]
+    for i, alive in enumerate((0, 1)):
+        replay = f"gen{i}.jsonl"
+        header = {"factions":[{"strategy_id":"lead","faction_index":2}]}
+        summary = {"rankings":[{"faction_index":2,"alive_units":alive,
+                                "rule_hit_counts":{"escort":3,"stay":7,"__fallback_idle__":2}}]}
+        (tmp_path/replay).write_text(json.dumps(header)+"\n"+json.dumps(summary)+"\n")
+        generations.append({"representative_replay":replay,"standings":[leader]})
+    audit = feature_audit(tmp_path, {"generations":generations})
+    assert audit["llm_champion_samples"] == audit["champion_samples"] == 1
+    assert audit["matched_decisions"] == 10
+    assert all(v == {"rules":1,"hits":3,"adoption":.5,"hit_share":.3}
+               for v in audit["features"].values())
+
+
+def test_holdout_without_validation_only_evaluates_final(tmp_path):
+    path, root = tmp_path/"arms.json", tmp_path/"out"
+    path.write_text('[{"id":"r","mutator":"random"}]')
+    assert main(["--arms-json",str(path),"--out-dir",str(root),"--generations","1","--seeds-per-gen","1",
+                 "--bench-seeds","0","--holdout-bench-seeds","1","--rules-param","max_ticks=10"]) == 0
+    row = read_json(root/"ab_report.json")["runs"][0]["arms"][0]
+    assert row["final_primary"] is None and row["best_primary"] is None
+    assert set(row["holdout"]) == {"final"} and row["budget"]["holdout"] == 6

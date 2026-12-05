@@ -1,6 +1,10 @@
 """Compare independently evolved strategies against the same frozen benchmark."""
 import argparse
 import json
+import math
+import random
+import statistics
+from collections import deque
 import os
 import re
 import sys
@@ -12,11 +16,15 @@ from .benchmark import Benchmark, Entrant
 from .cli import execute, shared_arguments
 from .common import read_json, write_json, write_text
 from .llm_config import dotenv, load_config
-from .tournament import seeds_for
+from .tournament import MASK, seeds_for
 from .validator import _keys
 
 ARM_FIELDS = {"id", "label", "mutator", "llm_protocol", "llm_model", "llm_base_url", "api_key_env",
               "llm_temperature", "llm_slots", "input_cost_per_1m", "output_cost_per_1m"}
+
+
+EVOLUTION_FIELDS = {"population_size", "schedule_mode", "crossover_rate", "map_elites", "strategy_version", "seeds_per_gen"}
+ARM_FIELDS |= EVOLUTION_FIELDS
 
 
 class ArmError(ValueError):
@@ -58,7 +66,6 @@ def arms_for(args):
                                  mutator="llm", llm_model=model, llm_protocol=protocol))
     if args.include_random:
         arms.append(dict(id="random", label="随机对照", mutator="random"))
-    population = args.population_size if args.population_size is not None else len(args.init_strategies)
     seen = {"ab_report.json", "ab_report.md"}
     for arm in arms:
         if not isinstance(arm, dict) or arm.keys() - ARM_FIELDS:
@@ -72,8 +79,17 @@ def arms_for(args):
         if (mode not in ("random", "llm", "hybrid") or not isinstance(arm.get("label", sid), str)
                 or not arm.get("label", sid).strip()):
             raise ArmError("实验臂模式或标签无效")
-        if mode == "random" and set(arm) - {"id", "label", "mutator"}:
-            raise ArmError("随机臂仅允许 id、label 与 mutator")
+        population = arm.get("population_size", args.population_size)
+        population = len(args.init_strategies) if population is None else population
+        if (type(population) is not int or not len(args.init_strategies) <= population <= 64
+                or type(arm.get("seeds_per_gen", 1)) is not int or not 1 <= arm.get("seeds_per_gen", 1) <= 500
+                or type(arm.get("crossover_rate", 0)) not in (int, float) or not 0 <= arm.get("crossover_rate", 0) <= 1
+                or type(arm.get("map_elites", False)) is not bool
+                or arm.get("strategy_version") not in (None, "1.0.0", "2.0.0")
+                or arm.get("schedule_mode") not in (None, "swiss", "sampled", "round_robin")):
+            raise ArmError("实验臂演化参数超出范围")
+        if mode == "random" and set(arm) - EVOLUTION_FIELDS - {"id", "label", "mutator"}:
+            raise ArmError("随机臂不能指定 LLM 设置")
         if "llm_slots" in arm:
             slots = arm["llm_slots"]
             if (mode != "hybrid" or not isinstance(slots, list) or not slots or
@@ -129,6 +145,8 @@ def arm_result(arm, args, root):
         fixed = (Benchmark(args.engine_bin.resolve(), root, stats["config"], args.bench_seed, args.bench_seeds,
                            0, args.workers) if bench else None)
         result["hybrid_slot_comparison"] = hybrid_comparison(stats, fixed, root)
+        if fixed:
+            result["slot_benchmark_matches"] = fixed.total_matches
     return result
 
 
@@ -155,6 +173,267 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
+FEATURES = ("state_register", "direction", "condition_groups", "multi_group_or", "guard_follow")
+
+
+def feature_set(rule):
+    groups = rule.get("condition_groups", [])
+    metrics = {c["metric"] for group in [rule["conditions"], *groups] for c in group}
+    flags = (bool(metrics & {"SELF_STATE", "SELF_REG"} or {"set_state", "set_reg"} & rule.keys()),
+             any(m.startswith("NEAREST_") and m.endswith("_DIR") for m in metrics),
+             bool(groups), len(groups) > 1, rule["action"]["type"] in {"GUARD", "FOLLOW"})
+    return {name for name, enabled in zip(FEATURES, flags) if enabled}
+
+
+def feature_audit(root, stats):
+    """Use the training winner only if present and alive at the end of its saved match."""
+    counts = {name: dict(rules=0, hits=0) for name in FEATURES}
+    samples = rules = decisions = llm_samples = 0
+    llm_ids = set()
+    for gen in stats["generations"][1:]:
+        llm_ids.update(r["strategy_id"] for r in gen["standings"] if r["origin"] == "llm")
+        path = gen["representative_replay"]
+        if not path:
+            continue
+        leader = gen["standings"][0]
+        with (root / path).open(encoding="utf8") as stream:
+            factions = json.loads(next(stream))["factions"]
+            slot = next((f["faction_index"] for f in factions if f["strategy_id"] == leader["strategy_id"]), None)
+            if slot is None:
+                continue
+            summary = json.loads(deque(stream, maxlen=1)[0])
+            ranking = next(row for row in summary["rankings"] if row["faction_index"] == slot)
+            if not ranking["alive_units"]:
+                continue
+            hits = ranking["rule_hit_counts"]
+        samples += 1
+        llm_samples += leader["strategy_id"] in llm_ids
+        for rule in read_json(root / leader["strategy_path"])["rules"]:
+            rules += 1
+            count = hits.get(rule["id"], 0)
+            decisions += count
+            for name in feature_set(rule):
+                counts[name]["rules"] += 1
+                counts[name]["hits"] += count
+    for row in counts.values():
+        row.update(adoption=row["rules"] / rules if rules else None,
+                   hit_share=row["hits"] / decisions if decisions else None)
+    return dict(champion_samples=samples, llm_champion_samples=llm_samples, rules=rules, matched_decisions=decisions, features=counts)
+
+
+def evolution_panel(args):
+    if args.evolution_seeds is None:
+        panel = [args.evolution_seed]
+    else:
+        tokens = [s.strip() for s in args.evolution_seeds.split(",")]
+        if not 1 <= len(tokens) <= 32 or any(not re.fullmatch(r"[0-9]+", s) for s in tokens):
+            raise ArmError("evolution-seeds 需要 1–32 个十进制 uint64")
+        panel = [int(s) for s in tokens]
+    if len(set(panel)) != len(panel) or any(not 0 <= s <= MASK for s in panel):
+        raise ArmError("演化种子须为互不重复的 uint64")
+    if (not 0 <= args.bench_seed <= MASK or not 0 <= args.holdout_bench_seed <= MASK
+            or not 0 <= args.bench_seeds <= 500 or not 0 <= args.holdout_bench_seeds <= 500
+            or not 1 <= args.bootstrap_samples <= 100000):
+        raise ArmError("基准种子须为 uint64，组大小 0..500，Bootstrap 次数 1..100000")
+    return panel
+
+
+def check_holdout(args, prepared, panel):
+    holdout = set(seeds_for(args.holdout_bench_seed, 0, args.holdout_bench_seeds))
+    if not holdout:
+        return
+    if not holdout.isdisjoint(seeds_for(args.bench_seed, 0, args.bench_seeds)):
+        raise ArmError("留出集与固定基准种子重叠")
+    for _, options, _ in prepared:
+        if not (1 <= options.generations <= 1000 and 1 <= options.seeds_per_gen <= 500):
+            raise ArmError("代数或每代种子数超出范围")
+        for seed in panel:
+            for gen in range(options.generations):
+                if not holdout.isdisjoint(seeds_for(seed, gen, options.seeds_per_gen)):
+                    raise ArmError("留出集与训练种子重叠")
+
+
+def paired_stats(deltas, samples):
+    rng = random.Random(0)
+    n = len(deltas)
+    boot = sorted(statistics.fmean(rng.choices(deltas, k=n)) for _ in range(samples))
+    def percentile(q):
+        pos = (samples - 1) * q
+        lo = math.floor(pos)
+        return boot[lo] + (pos-lo) * (boot[math.ceil(pos)] - boot[lo])
+    low, high = percentile(.025), percentile(.975)
+    wins = sum(d > 0 for d in deltas)
+    losses = sum(d < 0 for d in deltas)
+    m = wins + losses
+    p = min(1., 2 * sum(math.comb(m, i) for i in range(min(wins, losses)+1)) / (2**m))
+    conclusion = "无显著差异"
+    if p < .05 and low > 0 and wins > losses:
+        conclusion = "显著提升"
+    elif p < .05 and high < 0 and losses > wins:
+        conclusion = "显著退化"
+    return dict(n=n, positive=wins, negative=losses, ties=n-m, mean=statistics.fmean(deltas),
+                ci95=[low, high], sign_p=p, conclusion=conclusion)
+
+
+def fixed_primary(options, root, stats):
+    # Disable cross-generation caching so both random arms actually play the same budget.
+    matches = 0
+    records = []
+    for gen in stats["generations"]:
+        bench = Benchmark(options.engine_bin.resolve(), root, stats["config"], options.bench_seed,
+                          options.bench_seeds, 0, options.workers)
+        leader = gen["standings"][0]
+        path = leader["strategy_path"]
+        _, _, metrics = bench.baseline_suites(Entrant.freeze(read_json(root / path), path))
+        records.append(dict(generation=gen["generation"], strategy_id=leader["strategy_id"],
+                            strategy_path=path, **metrics))
+        matches += bench.total_matches
+    return records, matches
+
+
+def panel_result(arm, options, root, settings):
+    stats = read_json(root / "generation_stats.json")
+    result = arm_result(arm, options, root)
+    validation_matches = 0
+    if settings.fixed_budget:
+        records, validation_matches = fixed_primary(settings, root, stats)
+        result["primary_history"] = records
+        result["final_primary"] = records[-1]
+        result["best_primary"] = max(records, key=lambda r: (r["wins"], r["avg_score"]))
+    elif options.bench_seeds:
+        bench = read_json(root / "benchmark.json")
+        validation_matches = bench["summary"]["total_benchmark_matches"] + result.get("slot_benchmark_matches", 0)
+        for target in ("final_primary", "best_primary"):
+            ref = result[target]
+            ref.update(bench["generations"][ref["generation"]]["primary_metrics"])
+    result["stats_path"] = f"seed_{options.evolution_seed}/{arm['id']}/generation_stats.json"
+    holdout_matches = 0
+    result["holdout"] = {}
+    if settings.holdout_bench_seeds:
+        for label, ref in (("final", result["final_primary"] or stats["summary"]["final_champion"]),
+                           ("best", result["best_primary"])):
+            if ref is None:
+                continue
+            # Deliberately rerun coincident finalists and validation winners for equal budgets.
+            bench = Benchmark(options.engine_bin.resolve(), root, stats["config"], settings.holdout_bench_seed,
+                              settings.holdout_bench_seeds, 0, options.workers)
+            path = ref["strategy_path"]
+            _, _, metrics = bench.baseline_suites(Entrant.freeze(read_json(root / path), path))
+            result["holdout"][label] = dict(strategy_id=ref["strategy_id"], strategy_path=path, **metrics)
+            holdout_matches += bench.total_matches
+    result["budget"] = dict(training=stats["summary"]["total_matches"], validation=validation_matches,
+                            holdout=holdout_matches)
+    result["qd_coverage"] = (read_json(root / "map_elites.json")["summary"]["coverage"]
+                             if options.map_elites else None)
+    if arm["mutator"] != "random":
+        usage = read_json(root / "llm_usage.json")
+        result["usage"] = {k: usage[k] for k in ("total_requests", "successes", "transport_errors",
+                            "validation_rejections", "completion_tokens", "first_try_accepts",
+                            "retried_accepts", "fallbacks", "proposals_total")}
+        result["usage"]["attempts"] = sum(m["attempts"] for gen in stats["generations"] for m in gen["mutations"])
+        result["feature_audit"] = feature_audit(root, stats)
+    return result
+
+
+def metrics(row):
+    final = row["final_primary"] or {}
+    hold = row["holdout"].get("final", {})
+    return dict(primary=final["wins"]/final["matches"] if final else None,
+                holdout=hold["wins"]/hold["matches"] if hold else None,
+                avg_score=final.get("avg_score"), holdout_avg_score=hold.get("avg_score"),
+                qd_coverage=row["qd_coverage"],
+                **{k: row[k] if "usage" in row else None for k in
+                   ("rejection_rate", "avg_completion_tokens", "total_tokens")})
+
+
+def panel_markdown(report):
+    lines = ["# 配对演化评测", "", "每个演化种子贡献一对观测。独胜率以百分比表示，差值以百分点表示。",
+             "", "|种子|实验臂|末代主基准|末代留出|基准最佳的留出|训练 / 验证 / 留出场数|",
+             "|---:|---|---:|---:|---:|---|"]
+    def rate(m):
+        return f"{m['wins']}/{m['matches']} ({m['wins']/m['matches']:.2%})" if m else "—"
+    for run in report["runs"]:
+        for row in run["arms"]:
+            budget = " / ".join(str(v) for v in row["budget"].values())
+            lines.append(f"|{run['evolution_seed']}|{row['id']}|{rate(row['final_primary'])}|"
+                         f"{rate(row['holdout'].get('final'))}|{rate(row['holdout'].get('best'))}|{budget}|")
+    lines += ["", "|臂|指标|均值|样本标准差|", "|---|---|---:|---:|"]
+    for arm, values in report["aggregates"].items():
+        for key, v in values.items():
+            sd = "—" if v["sd"] is None else f"{v['sd']:.6g}"
+            lines.append(f"|{arm}|{key}|{v['mean']:.6g}|{sd}|")
+    lines += ["", "|实验臂 − 基线臂|指标|差值 pp|Bootstrap 95% CI (pp)|双侧符号检验 p|结论|",
+              "|---|---|---:|---|---:|---|"]
+    for pair in report["paired"]:
+        for key, stat in pair["metrics"].items():
+            lo, hi = stat["ci95"]
+            lines.append(f"|{pair['arm']} − {pair['baseline']}|{key}|{100*stat['mean']:+.2f}|"
+                         f"[{100*lo:+.2f}, {100*hi:+.2f}]|{stat['sign_p']:.6g}|{stat['conclusion']}|")
+    llm_rows = [(run["evolution_seed"], r) for run in report["runs"] for r in run["arms"] if "usage" in r]
+    if llm_rows:
+        lines += ["", "|种子|臂|校验拒绝 / 尝试|成功 / HTTP 请求|均次补全 Token|回退|",
+                  "|---:|---|---:|---:|---:|---:|"]
+        for seed, row in llm_rows:
+            u = row["usage"]
+            lines.append(f"|{seed}|{row['id']}|{u['validation_rejections']}/{u['attempts']}|"
+                         f"{u['successes']}/{u['total_requests']}|{row['avg_completion_tokens']}|{u['fallbacks']}|")
+        lines += ["", "采纳按规则计数，命中按引擎实际选中规则的次数计数。单组条件可来自无损迁移。",
+                  "", "|种子|臂|特性|采纳数 / 规则数|命中数 / 策略规则总命中数|", "|---:|---|---|---:|---:|"]
+        for seed, row in llm_rows:
+            audit = row["feature_audit"]
+            for name, counts in audit["features"].items():
+                lines.append(f"|{seed}|{row['id']}|{name}|{counts['rules']}/{audit['rules']}|"
+                             f"{counts['hits']}/{audit['matched_decisions']}|")
+    return "\n".join(lines) + "\n"
+
+
+def run_panel(settings, root, prepared, panel):
+    runs = []
+    by_arm = {arm["id"]: [] for arm, _, _ in prepared}
+    for seed in panel:
+        rows = []
+        for arm, template, credentials in prepared:
+            dest = root / f"seed_{seed}" / arm["id"]
+            options = argparse.Namespace(**vars(template))
+            options.evolution_seed, options.out_dir = seed, dest
+            if settings.fixed_budget:
+                options.bench_seeds = 0
+            if execute(options, credentials):
+                return 2
+            row = panel_result(arm, options, dest, settings)
+            rows.append(row)
+            by_arm[arm["id"]].append(metrics(row))
+        if settings.fixed_budget and any(row["budget"] != rows[0]["budget"] for row in rows):
+            raise ArmError("实际训练、验证或留出场数不同，等预算实验无效")
+        runs.append(dict(evolution_seed=seed, arms=rows))
+    aggregates = {}
+    paired = []
+    baseline = settings.baseline_arm or next(iter(by_arm))
+    for arm, values in by_arm.items():
+        aggregates[arm] = {}
+        for key in values[0]:
+            series = [m[key] for m in values]
+            if None not in series:
+                aggregates[arm][key] = dict(mean=statistics.fmean(series),
+                                            sd=statistics.stdev(series) if len(series)>1 else None)
+        if arm != baseline:
+            comparisons = {}
+            for key in ("primary", "holdout"):
+                pairs = [(a[key], b[key]) for a, b in zip(values, by_arm[baseline])]
+                if all(x is not None and y is not None for x, y in pairs):
+                    comparisons[key] = paired_stats([x-y for x, y in pairs], settings.bootstrap_samples)
+            paired.append(dict(arm=arm, baseline=baseline, metrics=comparisons))
+    report = dict(report_type="paired_evolution_ab", evolution_seeds=panel, baseline_arm=baseline,
+                  fixed_budget=settings.fixed_budget, bootstrap_samples=settings.bootstrap_samples,
+                  bootstrap_seed=0, bench_seed=settings.bench_seed, holdout_bench_seed=settings.holdout_bench_seed,
+                  benchmark_seeds=seeds_for(settings.bench_seed,0,settings.bench_seeds),
+                  holdout_seeds=seeds_for(settings.holdout_bench_seed,0,settings.holdout_bench_seeds),
+                  runs=runs, aggregates=aggregates, paired=paired)
+    write_json(root / "ab_report.json", report)
+    write_text(root / "ab_report.md", panel_markdown(report))
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if any(s.split("=", 1)[0].replace("_", "-").lower() in ("--llm-api-key", "--api-key") for s in argv):
@@ -167,9 +446,20 @@ def main(argv=None):
     parser.add_argument("--include-random", action="store_true")
     parser.add_argument("--models", nargs="+")
     parser.add_argument("--protocols", choices=("patch", "full"), nargs="+")
+    parser.add_argument("--evolution-seeds")
+    parser.add_argument("--holdout-bench-seeds", type=int, default=0)
+    parser.add_argument("--holdout-bench-seed", type=int, default=20261205)
+    parser.add_argument("--bootstrap-samples", type=int, default=2000)
+    parser.add_argument("--baseline-arm", help="配对差值的参照臂，默认首臂")
+    parser.add_argument("--fixed-budget", action="store_true", help="离线随机臂逐代重新评测冠军并核对实际场数")
     args = parser.parse_args(argv)
     try:
+        panel = evolution_panel(args)
         arms = arms_for(args)
+        if args.baseline_arm and args.baseline_arm not in [a["id"] for a in arms]:
+            raise ArmError("基线臂未定义")
+        if args.fixed_budget and (not args.bench_seeds or any(a["mutator"] != "random" for a in arms)):
+            raise ArmError("等预算模式需要随机臂及正数基准种子")
         root = args.out_dir.resolve()
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
             raise ArmError("输出目录须为空或不存在")
@@ -182,6 +472,7 @@ def main(argv=None):
             options = dict(vars(args), run_id=arm["id"], out_dir=root / arm["id"], mutator=arm["mutator"],
                            llm_slots=arm.get("llm_slots"), inject_fault="none", no_engine_validation=False)
             options.update({k: v for k, v in arm.items() if k.startswith("llm_")})
+            options.update({k: arm[k] for k in EVOLUTION_FIELDS & arm.keys()})
             for k in ("input_cost_per_1m", "output_cost_per_1m"):
                 options["llm_" + k] = arm.get(k)
             credentials = {}
@@ -193,7 +484,12 @@ def main(argv=None):
             if arm["mutator"] != "random":
                 load_config({}, {**{k.upper(): v for k, v in options.items() if k.startswith("llm_")}, **credentials}, env)
             prepared.append((arm, argparse.Namespace(**options), credentials))
+        check_holdout(args, prepared, panel)
         with claim_output(root):
+            if (args.evolution_seeds is not None or args.holdout_bench_seeds or args.fixed_budget
+                    or any(s.split("=", 1)[0] == "--bootstrap-samples" for s in argv)
+                    or args.baseline_arm or any(EVOLUTION_FIELDS & a.keys() for a in arms)):
+                return run_panel(args, root, prepared, panel)
             return run_arms(args, root, prepared)
     except ArmError as exc:
         print(str(exc), file=sys.stderr)
