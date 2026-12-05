@@ -29,7 +29,7 @@ export function ruleDiff(parent, child) {
     for (const [id, rule] of next) {
         if (!old.has(id)) continue;
         const changes = [];
-        for (const field of ['priority', 'weight', 'conditions', 'action']) {
+        for (const field of ['priority', 'weight', 'conditions', 'action', 'condition_groups', 'set_state', 'set_reg']) {
             const before = old.get(id)[field], after = rule[field];
             if (!equal(before, after)) changes.push({field, before, after});
         }

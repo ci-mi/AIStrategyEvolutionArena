@@ -14,9 +14,13 @@ def proposal(payload):
                  rationale="依据本代规则命中情况调整首条规则权重，测试其对存活与均分的影响。")
     rule = child["rules"][0]
     rule["weight"] = rule["weight"] % 100 + 1
+    changes = {"weight": rule["weight"]}
+    if child["schema_version"] == "2.0.0":
+        changes["set_reg"] = (rule.get("set_reg", 0) + 1) % 1001
+        rule.update(changes)
     if "协议=patch" in lines:
         return {"rationale": child["rationale"], "operations": [
-            {"op": "modify", "rule_id": rule["id"], "weight": rule["weight"]}]}
+            {"op": "modify", "rule_id": rule["id"], **changes}]}
     return child
 
 

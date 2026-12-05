@@ -22,6 +22,8 @@ Json frame(const World& w,const Json& events) {
     for (const auto& u : w.units) {
         units.push_back({{"id",u.id},{"faction",u.faction},{"x",u.pos.x},{"y",u.pos.y},
                          {"energy",u.energy},{"action",u.action},{"matched_rule_id",u.matched_rule_id}});
+        if (u.state) units.back()["state"] = u.state;
+        if (u.reg) units.back()["reg"] = u.reg;
     }
     const I width=w.config.p.map_width;
     for (I y=0; y<w.config.p.map_height; ++y) {
@@ -83,5 +85,25 @@ Json summary(const World& w,const std::string& reason) {
     if (results[0].key()!=results[1].key()) winner=results[0].faction;
     return {{"record_type","summary"},{"schema_version","1.0.0"},{"seed",w.config.seed},{"total_ticks",w.tick},
             {"termination_reason",reason},{"winner_faction",winner},{"rankings",std::move(rankings)}};
+}
+Json simulate(Config config, std::ostream* replay) {
+    auto w = initialize(std::move(config));
+    auto write = [&](const Json& record) {
+        *replay << record.dump() << '\n';
+        if (!*replay) throw std::ios_base::failure("writing replay failed");
+    };
+    if (replay) write(header(w));
+    std::optional<std::string> reason;
+    do {
+        Json events;
+        settle(w, decide(w), replay ? &events : nullptr);
+        verify(w);
+        if (replay) write(frame(w, events));
+        ++w.tick;
+        reason = termination(w);
+    } while (!reason);
+    Json result = summary(w, *reason);
+    if (replay) write(result);
+    return result;
 }
 } // namespace arena

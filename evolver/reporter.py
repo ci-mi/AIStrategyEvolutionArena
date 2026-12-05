@@ -35,6 +35,8 @@ def build_report(generation, strategies, paths, origins, matches, mutations):
             slot = match.slots[row["faction_index"]]
             if strategies[slot]["id"] != row["strategy_id"]:
                 raise ValueError("summary strategy_id does not match lineage slot")
+            if match.counted is not None and slot not in match.counted:
+                continue
             by_slot[slot].append((row, match.summary["winner_faction"]))
 
     standings, behavior = [], {}
@@ -88,4 +90,3 @@ def markdown(report):
                       f"- 回退待机占全部命中：{details['fallback_idle_ratio']:.2%}",
                       f"- 死亡最多的区域（4×4 网格，从左上角 0,0 起）：{hot or '无死亡'}"])
     return "\n".join(lines) + "\n"
-

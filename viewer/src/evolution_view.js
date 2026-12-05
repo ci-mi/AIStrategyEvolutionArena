@@ -1,17 +1,17 @@
 import {optionalArtifacts} from './optional_artifacts.js';
 import {buildEvolutionReport, downloadFile} from './report_export.js';
-import {lineageSeries, formatMetric, metricNames, parseBenchmark, parseLLMUsage, parseLineageMemory} from './stats_parser.js';
+import {parseMapElites, lineageSeries, formatMetric, metricNames, parseBenchmark, parseLLMUsage, parseLineageMemory} from './stats_parser.js';
 import {ruleDiff, conditionDiff} from './rule_diff.js';
 import {createFactionBadge, getFactionStyle} from './factions.js';
 
 const $ = id => document.getElementById(id);
-const origins = {initial:'初始', elite:'精英保留', llm:'LLM 演化', mutated:'随机变异',
+const origins = {initial:'初始', crossover:'交叉', elite:'精英保留', llm:'LLM 演化', mutated:'随机变异',
     fallback_parent:'回退父代', fallback_baseline:'回退基线'};
 const outcomes = {elite_kept:'精英保留', accepted:'首次通过', retried_accepted:'重试通过',
     fallback_parent:'回退父代', fallback_baseline:'回退基线'};
 const diffKinds = [['added', '新增'], ['removed', '删除'], ['modified', '修改']];
 const percent = value => (value * 100).toFixed(1) + '%';
-const shortOrigins = {initial:'初始', elite:'精英', llm:'LLM', mutated:'变异', fallback_parent:'回退', fallback_baseline:'回退'};
+const shortOrigins = {initial:'初始', crossover:'交叉', elite:'精英', llm:'LLM', mutated:'变异', fallback_parent:'回退', fallback_baseline:'回退'};
 
 function element(tag, text, cls) {
     const node = document.createElement(tag);
@@ -127,7 +127,7 @@ function renderUsage(u, stats) {
             }
         }
         const values = [['LLM 槽位','llm'],['随机槽位','mutated']].map(([label,origin]) => {
-            const group = rows.filter(item => item.effective === origin).map(item => item.row);
+            const group = rows.filter(item => item.effective === origin || (origin === 'mutated' && item.effective === 'crossover')).map(item => item.row);
             const mean = key => group.reduce((s,r) => s + r[key],0) / group.length;
             return group.length ? [label,group.length,rate(mean('win_rate')),mean('avg_score').toFixed(2),
                 Math.min(...group.map(r => r.rank))] : [label,0,'—','—','—'];
@@ -509,12 +509,13 @@ export function evolutionView({watch, status, openStats}) {
                     article.append(element('strong', label + ' / ' + rule.id, kind));
                     if (kind === 'modified') {
                         for (const change of rule.changes) {
-                            article.append(element('div', change.field, 'evo-diff-field'));
+                            article.append(element('div', ({condition_groups:'条件组（组间 OR）',set_state:'写入状态',set_reg:'写入寄存器'})[change.field]??change.field, 'evo-diff-field'));
+                            const describe=v=>change.field==='condition_groups'?v.map(group=>'('+group.map(c=>c.metric+' '+c.op+' '+c.value).join(' AND ')+')').join(' OR '):JSON.stringify(v);
                             const edits = change.field === 'conditions' ? conditionDiff(change.before,change.after) : [change];
                             if (!edits.length) article.append(element('small','条件顺序调整'));
                             for (const edit of edits) {
-                                if (edit.before !== undefined) article.append(element('pre','− '+JSON.stringify(edit.before),'removed'));
-                                if (edit.after !== undefined) article.append(element('pre','+ '+JSON.stringify(edit.after),'added'));
+                                if (edit.before !== undefined) article.append(element('pre','− '+describe(edit.before),'removed'));
+                                if (edit.after !== undefined) article.append(element('pre','+ '+describe(edit.after),'added'));
                             }
                         }
                     } else article.append(element('pre', JSON.stringify(rule,null,2), kind));
@@ -616,10 +617,48 @@ export function evolutionView({watch, status, openStats}) {
             if (id === loadId) status(filename + ' 未载入：' + error.message);
         }
     }
+    function drawArchive(data) {
+        $('qd-section').hidden=false;
+        $('qd-axes').textContent='横轴 '+data.axes.x.label+' / 纵轴 '+data.axes.y.label+'（向上递增）';
+        const grid=$('qd-grid');grid.replaceChildren();
+        $('qd-elite').textContent='选择已占用的生态位查看精英';
+        const [width,height]=data.grid_shape;
+        grid.style.gridTemplateColumns='repeat('+width+',minmax(0,1fr))';
+        const cells=new Map(data.cells.map(c=>[c.bin_y*width+c.bin_x,c]));
+        for(let y=height-1;y>=0;y--) for(let x=0;x<width;x++) {
+            const c=cells.get(y*width+x), b=element('button',c?String(Math.round(c.fitness)):'—');
+            if(c) {
+                const fitness=data.cells.map(elite=>elite.fitness),min=Math.min(...fitness),max=Math.max(...fitness);
+                b.style.backgroundColor='hsl(171 44% '+(19+15*(c.fitness-min)/(max-min||1))+'%)';
+            }
+            b.disabled=!c;b.title='('+x+', '+y+')'+(c?' '+c.strategy_name:' 空');
+            if(c) b.onclick=()=>{$('qd-elite').textContent=c.strategy_name+' / '+c.strategy_id+' / Gen '+c.generation+
+                ' / 槽 '+c.lineage_slot+' / 适应度 '+c.fitness+' / 胜率 '+percent(c.win_rate)+(c.elo===undefined?'':' / Elo '+c.elo);};
+            grid.append(b);
+        }
+        const trends=$('qd-trends');trends.replaceChildren();
+        for(const [field,name] of [['coverage','覆盖率'],['qd_score','QD-Score']]) {
+            const values=data.generations.map(g=>g[field]), min=Math.min(0,...values),max=Math.max(0,...values);
+            const plot=svg('svg',{viewBox:'0 0 200 40',role:'img','aria-label':name+' '+values.join(', ')});
+            plot.append(svg('polyline',{points:values.map((v,i)=>[2+196*i/Math.max(1,values.length-1),38-36*(v-min)/(max-min||1)].join(',')).join(' '),fill:'none',stroke:'currentColor'}));
+            trends.append(element('span',name+' '+(field==='coverage'?percent(values.at(-1)):values.at(-1))),plot);
+        }
+    }
     function showStats(nextStats, url, indexed) {
         stats = nextStats; source = url; readArtifact = url ? optionalArtifacts(url,indexed) : null;
         ++loadId;
         benchmark = usage = memory = null;
+        $('qd-section').hidden=true;
+        const metric=$('metric'),hasElo=stats.generations.every(g=>g.standings.every(r=>Number.isFinite(r.elo)));
+        metric.querySelector('[value="elo"]')?.remove();
+        if(hasElo) metric.add(new Option(metricNames.elo,'elo'));
+        if(url && indexed) loadCompanion(loadId,readArtifact,url,'map_elites.json',text=>text,async text=>{
+            const id=loadId;
+            try {
+                const schema=await fetch('../contracts/map_elites.schema.json').then(r=>r.json());
+                if(id===loadId) drawArchive(parseMapElites(text,schema,stats));
+            } catch(e){if(id===loadId)status(e.message);}
+        });
         $('ab-section').hidden = $('llm-dashboard').hidden = true;
         if (url && indexed && stats.mutator_mode !== 'random') {
             loadCompanion(loadId,readArtifact,url,'llm_usage.json',parseLLMUsage,data => {

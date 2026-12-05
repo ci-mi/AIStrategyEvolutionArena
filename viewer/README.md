@@ -62,7 +62,7 @@ node viewer/tests/browser.mjs --long
 要查看逐字段 Diff 与联动播放，请从仓库根目录启动静态服务并保留运行目录结构。例如完成后端 README 的 Mock 演练后，可打开 [Mock 演化分析](http://127.0.0.1:8765/viewer/?stats=../evolver/runs/mock_demo/generation_stats.json)。统计文件和回放查询参数可以同时指定，初始显示统计，顶栏可切回已读入的回放。点击“观看本代回放”按统计文件所在目录解析路径并自动播放。单文件模式会给出应拖入的回放相对路径。契约示例只随附概要差异。
 
 ```powershell
-node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs
+node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs viewer/tests/wasm.test.mjs viewer/tests/share_gif.test.mjs
 node viewer/tests/benchmark.mjs
 node viewer/tests/browser.mjs --long
 ```
@@ -92,3 +92,15 @@ LLM 或混合运行通过 HTTP 打开时，查看器从目录索引发现 `llm_u
 使用 `?ab=../evolver/runs/<实验名>/ab_report.json` 打开多臂实验，可按最终主基准胜率、Wilson 95% 区间和费用比较各臂，并从表格打开子运行。拖入报告也可离线阅读；子目录详情要求 HTTP 来源。拖入单个统计文件时，仅显示文件自带的数据。
 
 浏览器验收包含纯静态和真实 Studio 两种模式。运行 `node viewer/tests/browser.mjs --long` 会生成一场三阵营对局和一次两代随机演化，并将 DPR 2 的控制台截图保存到 `viewer/build/studio.png`。
+
+## 离线策略工坊与天梯
+
+从仓库根目录启动静态服务后打开 [策略工坊](http://127.0.0.1:8765/viewer/?mode=workshop)。浏览器通过 Web Worker 运行随仓库分发的 WASM。模板下拉框提供三套 1.0 基线和一套 2.0 哨卫策略。规则卡片与 JSON 双向同步，切换至 2.0 可无损迁移。选择陪练和十进制种子即可在战场观战，点击顶栏“策略工坊”返回原编辑状态。
+
+天梯默认对四名对手各打三局 1v1，另加三局混战。榜单记录整数百分位 Elo、独胜场次与 Wilson 95% 区间。导入名人堂时选择包含 `benchmark.json` 和对应策略文件的运行目录，或同时选择报告及策略 JSON。排行榜保存在本浏览器，可导入或导出备份。
+
+战场的“分享与导出”支持保存 JSONL 和按 Tick 范围导出 GIF。工坊试战可复制携带基因与种子的分享链接。链接在同版本引擎重算原局，解压上限为 256 KiB。演化分析可从同目录加载 `map_elites.json`，点击格子查看精英，已评级运行可切换至 Elo 指标。
+
+调用 WASM 接口迁移策略时，`callArena('migrateText', raw)` 返回可直接保存为 UTF-8 文件的 JSON 文本，保留超长整数代数。`callArena('migrate', raw)` 返回普通 JavaScript 对象，超出安全整数范围时会提示改用文本接口。工坊切换版本使用文本接口。
+
+重新编译本机离线模块可运行 `powershell -ExecutionPolicy Bypass -File tools/setup_emsdk.ps1 -BuildWasm`。

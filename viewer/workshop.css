@@ -1,0 +1,16 @@
+#workshop { margin: 0 auto; padding: 16px; max-width: 1440px; font-size: 14px; }
+#workshop .panel, #export-dialog { padding: 16px; }
+#workshop h2, #export-dialog h2 { font-size: 16px; margin: 0 0 12px; }
+#workshop h3, #workshop summary { font-size: 14px; }
+#workshop input, #workshop select, #workshop textarea, #export-dialog input { max-width: 100%; min-width: 0; background: #10181e; color: inherit; border: 1px solid #40505b; border-radius: 4px; padding: 4px; font: inherit; }
+#workshop input[type="number"], #export-dialog input[type="number"] { width: 6em; }
+.work-columns { display: grid; grid-template-columns: minmax(0,3fr) minmax(0,2fr); gap: 12px; margin: 12px 0; }
+.work-fields, .rule-card > div, .predicate { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rule-card { padding: 8px 0; border-top: 1px solid #30404a; }
+.rule-card summary { cursor: pointer; padding: 6px 0; }
+#gene-json { width: 100%; min-height: 340px; font-family: monospace; }
+#workshop table { width: 100%; margin: 16px 0; text-align: left; overflow-wrap: anywhere; }
+#export-dialog { max-width: min(480px,95vw); background: #17212a; color: #eef3f7; border: 1px solid #46535c; }
+#export-dialog::backdrop { background: #070b10bc; }
+#share-url { width: 100%; }
+@media (max-width: 700px) { .work-columns { grid-template-columns: minmax(0,1fr); } #workshop label { min-width: 0; max-width: 100%; } .mode-switch { flex-wrap: wrap; } }

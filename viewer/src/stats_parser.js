@@ -202,6 +202,7 @@ export function parseABReport(text) {
 }
 
 export const metricNames = {
+    elo: 'Elo 等级分',
     win_rate:'胜率', avg_score:'平均分', total_kills:'总击杀', total_harvested:'总采集量',
     avg_alive_units:'平均存活单位', avg_lifespan_ticks:'平均寿命',
 };
@@ -222,4 +223,18 @@ export function lineageSeries(stats, metric) {
             const row = gen.standings.find(r => r.lineage_slot === slot);
             return {generation: gen.generation, row, value: metric === 'win_rate' ? 100 * row.win_rate : row[metric]};
         }));
+}
+
+export function parseMapElites(text,schema,stats) {
+    const archive=parseContract(text,schema,'行为网格');
+    const [width,height]=archive.grid_shape;
+    const keys=new Set(archive.cells.map(c=>c.bin_y*width+c.bin_x));
+    if (['run_id','created_at','engine_version'].some(k=>archive[k]!==stats[k]) ||
+        archive.generations.length!==stats.generations.length ||
+        archive.generations.some((g,i)=>g.generation!==stats.generations[i].generation) ||
+        archive.axes.x.bins!==width || archive.axes.y.bins!==height || archive.summary.total_cells!==width*height ||
+        archive.cells.some(c=>c.bin_x>=width || c.bin_y>=height) ||
+        keys.size!==archive.cells.length || keys.size!==archive.summary.filled_cells)
+        throw Error('网格与运行或格数不符');
+    return archive;
 }

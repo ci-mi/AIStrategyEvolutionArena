@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
 
 namespace arena {
@@ -17,6 +18,7 @@ struct Unit {
     Pos pos{};
     I energy{}, born_tick{};
     std::string action = "IDLE", matched_rule_id = "__fallback_idle__";
+    I state{}, reg{};
 };
 struct Signal {
     I id{}, emitter_id{}, faction{};
@@ -43,6 +45,8 @@ struct Intent {
     std::string action="IDLE", rule_id="__fallback_idle__", signal_type;
     Pos dst{};
     I target_id=0;
+    bool formation_move=false;
+    std::optional<I> next_state, next_reg;
 };
 struct SplitMix64 {
     std::uint64_t state;
@@ -56,6 +60,7 @@ std::vector<Intent> decide(const World&);
 void settle(World&, const std::vector<Intent>&, Json* events);
 void verify(const World&);
 std::optional<std::string> termination(const World&);
+Json simulate(Config config, std::ostream* replay);
 Json header(const World&);
 Json frame(const World&, const Json& events);
 Json summary(const World&, const std::string& reason);

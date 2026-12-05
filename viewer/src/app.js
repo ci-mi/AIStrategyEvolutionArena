@@ -1,3 +1,6 @@
+import {initWorkshop} from './editor_view.js';
+import {playMatch} from './wasm_client.js';
+import {encodeMatch,decodeMatch,encodeGif,download} from './share_gif.js';
 import {studioView} from './studio_view.js';
 import {optionalArtifacts,hasDirectoryIndex} from './optional_artifacts.js';
 import {parseStats,parseABReport} from './stats_parser.js';
@@ -164,17 +167,22 @@ let mode='replay', replayLabel='等待加载回放', statsLabel='等待加载统
 const {showStats,showAB}=evolutionView({openStats:(url,read)=>loadURL(url,false,'stats',null,read),watch:(url,read)=>loadURL(url,true,'replay',null,read),status});
 
 const studio = studioView(loadURL);
+let replayText='', replayMatch=null;
+const loadTrial=(match,text)=>load(async()=>({match,text,label:'工坊试战'}),'replay',true);
+const workshop=initWorkshop(loadTrial);
 function setMode(next) {
     mode=next;
     const isReplay=next==='replay', stats=next==='stats', isStudio=next==='studio';
     $('battlefield').hidden=!isReplay;
     $('evolution').hidden=!stats;
     $('studio').hidden=!isStudio;
+    $('workshop').hidden=next!=='workshop';
+    if(next==='workshop') workshop();
     $('stats-loaders').hidden=!stats;
     $('replay-loaders').hidden=!isReplay;
-    document.querySelector('.sourcebar').hidden=isStudio;
+    document.querySelector('.sourcebar').hidden=isStudio || next==='workshop';
     document.querySelector('.seed').hidden=!isReplay;
-    for (const name of ['replay', 'stats', 'studio'])
+    for (const name of ['replay', 'stats', 'studio', 'workshop'])
         $(name+'-mode').setAttribute('aria-pressed',String(name===mode));
     studio.setVisible(isStudio);
     if (!isReplay) setPlaying(false);
@@ -190,6 +198,7 @@ function navigate(next) {
 $('replay-mode').onclick=()=>navigate('replay');
 $('stats-mode').onclick=()=>navigate('stats');
 
+$('workshop-mode').onclick=()=>navigate('workshop');
 $('studio-mode').onclick=()=>navigate('studio');
 
 async function load(read, kind='replay', autoplay=false) {
@@ -199,7 +208,7 @@ async function load(read, kind='replay', autoplay=false) {
     setPlaying(false);
     status(kind==='stats' ? '正在读取统计…' : '正在读取文件…');
     try {
-        const {text,label,url,indexed}=await read(controller.signal);
+        const {text,label,url,indexed,match}=await read(controller.signal);
         if (version!==loadVersion) return;
         if (kind==='detect') {
             const head=text.trimStart();
@@ -232,6 +241,9 @@ async function load(read, kind='replay', autoplay=false) {
         renderer.camera=home();
         updateZoomControls();
         replay=parsed;
+        replayText=text; replayMatch=match??null;
+        $('share-match').disabled=!replayMatch;
+        $('exports').disabled=false;
         canvas.parentElement.classList.toggle('has-reports',replay.eventIndex.ticksByType.ALL.length>0 || replay.eventIndex.milestones.size>0);
         tick=0;
         selectedId=null;
@@ -507,7 +519,17 @@ resizeObserver.observe(canvas);
 resizeObserver.observe($('timeline-events'));
 window.addEventListener('resize',resize);
 const params=new URLSearchParams(location.search);
+async function loadShare() {
+    return load(async signal=>{
+        const match=await decodeMatch(location.hash.slice(7));
+        const result=await playMatch(match,signal);
+        return {match,text:result.replay,label:'分享对局'};
+    });
+}
+window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#match=')) loadShare();});
 async function initialLoad() {
+    if(location.hash.startsWith('#match=')) return loadShare();
+    if(params.get('mode')==='workshop') {setMode('workshop');return;}
     if (params.get('mode')==='studio') {
         setMode('studio');
         return;
@@ -527,4 +549,42 @@ async function initialLoad() {
     }
     if (ab) await loadURL(ab,false,'ab');
 }
+$('exports').onclick=()=>{
+    setPlaying(false);
+    $('gif-start').value=tick;
+    $('gif-end').value=Math.min(replay.frames.length-1,tick+59);
+    $('gif-start').max=$('gif-end').max=replay.frames.length-1;
+    $('share-url').hidden=true;$('export-note').textContent='';
+    $('export-dialog').showModal();
+};
+$('close-export').onclick=()=>$('export-dialog').close();
+$('jsonl-export').onclick=()=>download(new Blob([replayText],{type:'application/x-ndjson'}),'replay.jsonl');
+$('share-match').onclick=async()=>{
+    try {
+        const url=new URL(location.href);url.search='';url.hash='match='+await encodeMatch(replayMatch);
+        const field=$('share-url');field.hidden=false;field.value=url.href;field.select();
+        await navigator.clipboard.writeText(url.href);
+        $('export-note').textContent='已复制分享链接';
+    } catch(e) {$('export-note').textContent=$('share-url').hidden?e.message:'请复制已选中的分享链接';}
+};
+$('gif-export').onclick=()=>{
+    const first=$('gif-start').valueAsNumber,last=$('gif-end').valueAsNumber,fps=$('gif-fps').valueAsNumber;
+    const original=tick;
+    try {
+        if(!Number.isInteger(first)||!Number.isInteger(last)||first<0||last<first||last>=replay.frames.length||fps<1||fps>60)
+            throw Error('请检查 Tick 范围和帧率');
+        const sample=document.createElement('canvas'), ratio=Math.min(1,480/Math.max(canvas.width,canvas.height));
+        sample.width=Math.max(1,Math.round(canvas.width*ratio));sample.height=Math.max(1,Math.round(canvas.height*ratio));
+        const ctx=sample.getContext('2d',{willReadFrequently:true});
+        function* frames() {
+            for(tick=first;tick<=last;tick++) {
+                paint();ctx.drawImage(canvas,0,0,sample.width,sample.height);
+                yield ctx.getImageData(0,0,sample.width,sample.height).data;
+            }
+        }
+        const gif=encodeGif(sample.width,sample.height,frames(),fps);
+        download(gif,'arena-'+first+'-'+last+'.gif');
+        $('export-note').textContent='已导出 '+(last-first+1)+' 帧';
+    } catch(e) {$('export-note').textContent=e.message;} finally {tick=original;refresh();}
+};
 initialLoad();

@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="./panels.css">
 <link rel="stylesheet" href="./evolution.css">
 <link rel="stylesheet" href="./studio.css">
+<link rel="stylesheet" href="./workshop.css">
 </head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
@@ -29,9 +30,9 @@
 <symbol id="i-studio" viewBox="0 0 16 16"><path d="M2 3h12v10H2z M4 6l2 2-2 2 M8 10h3"/></symbol><symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 6a5.3 5.3 0 1 0 .3 3 M13 2.5V6H9.5"/></symbol></defs></svg>
 <header class="topbar">
   <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>策略竞技场</h1></div>
-  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战场回放</button><button id="stats-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-chart"></use></svg>演化分析</button><button id="studio-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-studio"/></svg>运行控制台</button></nav>
+  <nav class="mode-switch" aria-label="工作模式"><button id="replay-mode" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-target"></use></svg>战场回放</button><button id="stats-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-chart"></use></svg>演化分析</button><button id="studio-mode" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-studio"/></svg>运行控制台</button><button id="workshop-mode" aria-pressed="false">策略工坊</button></nav>
   <div class="loaders" id="stats-loaders" hidden><button id="sample-stats"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例统计</button><button id="open-stats" class="primary"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开统计</button><input id="stats-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="loaders" id="replay-loaders"><button id="demo" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例</button><button id="open" class="primary" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
+  <div class="loaders" id="replay-loaders"><button id="exports" type="button" disabled>分享与导出</button><button id="demo" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-example"></use></svg>载入示例</button><button id="open" class="primary" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#i-open"></use></svg>打开回放</button><input id="file" type="file" accept=".jsonl,application/jsonl,text/plain" hidden></div>
 </header>
 <div class="sourcebar"><span id="status" role="status">等待加载回放</span><span class="seed">Seed <b id="seed">—</b></span></div>
 <main id="battlefield">
@@ -89,6 +90,7 @@
       <output id="local-cost" aria-live="polite"></output></div>
       <div id="usage-generations"></div><div id="hybrid-slots"></div>
     </section>
+    <section id="qd-section" class="panel evo-section" hidden><h2>MAP-Elites 行为网格</h2><p id="qd-axes"></p><div id="qd-grid"></div><p id="qd-elite"></p><div id="qd-trends"></div></section>
     <section id="benchmark-section" class="panel evo-section" hidden>
       <header><h2>固定基准评测</h2><label>胜率曲线 <select id="benchmark-series"><option value="primary_metrics">主基准</option><option value="vs_baselines_duel">1v1 总汇</option><option value="vs_hall_of_fame">名人堂</option></select></label></header>
       <p id="benchmark-caption"></p>
@@ -106,6 +108,25 @@
     <section class="panel evo-section" id="lineage"><header><h2>血缘与规则差异</h2><label>对比基准 <select id="compare-target"></select></label><button id="export-strategy" disabled>导出策略 JSON</button><button id="export-report">导出分析报告</button></header><div id="lineage-memory" hidden></div><div id="ancestry"></div><p id="rationale"></p><div id="diff-summary"></div><div id="rule-details" aria-live="polite"></div></section>
   </div>
 </section>
+<dialog id="export-dialog"><h2>分享与导出</h2>
+<div class="work-fields"><label>起始 Tick <input id="gif-start" type="number" min="0"></label><label>结束 Tick <input id="gif-end" type="number" min="0"></label><label>帧率 <input id="gif-fps" type="number" min="1" max="60" value="10"></label></div>
+<button id="gif-export">导出 GIF</button><button id="jsonl-export">下载回放 JSONL</button><button id="share-match">复制分享链接</button>
+<input id="share-url" readonly hidden aria-label="分享链接"><button id="close-export">关闭</button><p id="export-note" role="status"></p></dialog>
+<section id="workshop" hidden aria-label="策略工坊">
+<nav><button id="editor-tab">规则编辑器</button><button id="ladder-tab">人机对战天梯</button></nav><p id="work-message" role="status"></p>
+<div id="editor-pane"><div class="panel work-fields"><label>策略模板 <select id="template"></select></label><label>载入策略 <input id="gene-file" type="file" accept=".json"></label>
+<label>契约版本 <select id="version"><option>1.0.0</option><option>2.0.0</option></select></label></div>
+<div class="work-columns"><section class="panel"><h2>规则卡片</h2><div id="rule-cards"></div><button id="add-rule">添加规则</button></section>
+<section class="panel"><h2><label for="gene-json">策略 JSON</label></h2><textarea id="gene-json" spellcheck="false"></textarea></section></div>
+<section class="panel"><h2>试战配置</h2><div class="work-fields"><label>陪练策略 <select multiple id="opponents"></select></label><label>导入陪练 <input type="file" multiple id="rival-file" accept=".json"></label>
+<label>地图宽度 <input type="number" min="16" max="128" value="32" id="trial-width"></label><label>地图高度 <input type="number" min="16" max="128" value="32" id="trial-height"></label>
+<label>对局种子 <input id="trial-seed" value="42" inputmode="numeric"></label></div><button id="trial" class="primary">立即试战</button><button id="cancel-trial">取消试战</button></section></div>
+<div id="ladder-pane" class="panel" hidden><h2>定级赛</h2><p id="ladder-pool"></p><div class="work-fields"><label>导入对手或名人堂与策略文件 <input id="ladder-files" type="file" multiple accept=".json"></label>
+<label>导入名人堂运行目录 <input id="ladder-dir" type="file" webkitdirectory multiple></label></div>
+<button id="ladder-run" class="primary">发起天梯定级赛</button><button id="ladder-stop">取消比赛</button>
+<table><caption>逐对手战绩</caption><thead><tr><th>对手</th><th>独胜 / 局数</th><th>胜率</th><th>Wilson 95% CI</th></tr></thead><tbody id="ladder-results"></tbody></table>
+<table><caption>本地排行榜</caption><thead><tr><th>挑战者</th><th>Elo</th><th>独胜 / 局数</th><th>胜率</th><th>Wilson 95% CI</th></tr></thead><tbody id="ladder-board"></tbody></table>
+<button id="ladder-export">导出排行榜</button><label>导入排行榜 <input id="ladder-import" type="file" accept=".json"></label><button id="ladder-clear">清空排行榜</button></div></section>
 <section id="studio" aria-label="运行控制台" hidden>
   <div id="studio-offline" class="studio-offline panel" hidden>
     <svg class="icon" aria-hidden="true"><use href="#i-studio"/></svg>
@@ -142,8 +163,13 @@
           <label><input name="mutator" type="radio" value="llm" aria-describedby="studio-llm-hint">LLM 策略师</label>
           <label><input name="mutator" type="radio" value="hybrid" aria-describedby="studio-llm-hint">混合</label>
         </div><p id="studio-llm-hint" hidden>LLM 策略师与混合模式需先配置本地 .env，再重启服务。</p></fieldset>
-        <fieldset class="studio-strategies"><legend>初始策略 <span>选择 2 至 12 个</span></legend><div class="studio-choices"></div></fieldset>
+        <fieldset class="studio-strategies"><legend>初始策略 <span>选择 2 至 64 个</span></legend><div class="studio-choices"></div></fieldset>
         <div class="studio-fields evo-fields">
+          <label class="studio-field">种群大小<input name="population_size" type="number" min="2" max="64" placeholder="随所选策略"></label>
+          <label class="studio-field">赛程<select name="schedule_mode"><option value="">按种群大小自动选择</option><option value="round_robin">循环赛</option><option value="swiss">瑞士轮</option><option value="sampled">抽样</option></select></label>
+          <label class="studio-field">策略版本<select name="strategy_version"><option value="">沿用初始版本</option><option>1.0.0</option><option>2.0.0</option></select></label>
+          <label class="studio-field">交叉率<input type="number" name="crossover_rate" min="0" max="1" step="0.01" placeholder="自动"></label>
+          <label><input type="checkbox" name="map_elites">MAP-Elites</label><label><input type="checkbox" name="enable_ratings">Elo 评级</label>
           <label class="studio-field" id="protocol-field" hidden>策略协议<select name="llm_protocol"><option value="patch">规则补丁（推荐）</option><option value="full">完整 JSON</option></select></label>
           <label class="studio-field">代数<input name="generations" type="number" value="5" min="1" max="100" required></label>
           <label class="studio-field">每代种子数<input name="seeds_per_generation" type="number" value="3" min="1" max="200" required></label>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {parseStats, parseBenchmark, lineageSeries, parseLLMUsage, parseLineageMemory, parseABReport} from '../src/stats_parser.js';
+import {parseMapElites, parseStats, parseBenchmark, lineageSeries, parseLLMUsage, parseLineageMemory, parseABReport} from '../src/stats_parser.js';
 import {buildEvolutionReport} from '../src/report_export.js';
 import {ruleDiff,conditionDiff} from '../src/rule_diff.js';
 
@@ -155,4 +155,21 @@ for (const [name, change] of [
     const data = JSON.parse(benchmarkSample);
     change(data);
     assert.throws(() => parseBenchmark(JSON.stringify(data), benchmarkSchema));
+});
+
+test('MAP-Elites 档案身份、重复格与 2.0 规则变化',()=>{
+    const schema=JSON.parse(read('map_elites.schema.json')),raw=read('examples/sample_map_elites.json');
+    const stats=JSON.parse(raw);
+    const archive=parseMapElites(raw,schema,stats);
+    assert.equal(archive.cells.length,3);
+    assert.throws(()=>parseMapElites(raw,schema,{...stats,engine_version:'other'}));
+    const wide=structuredClone(archive);
+    wide.grid_shape=[16,8]; wide.axes.x.bins=16; wide.summary.total_cells=128;
+    Object.assign(wide.cells[0],{bin_x:8,bin_y:0});
+    Object.assign(wide.cells[1],{bin_x:0,bin_y:1});
+    assert.equal(parseMapElites(JSON.stringify(wide),schema,stats).cells.length,3);
+    archive.cells[1]=archive.cells[0];
+    assert.throws(()=>parseMapElites(JSON.stringify(archive),schema,stats));
+    const r={id:'fsm'}, updated={...r,set_reg:12,set_state:2,condition_groups:[[{metric:'SELF_STATE',op:'EQ',value:0}]]};
+    assert.deepEqual(ruleDiff({rules:[r]},{rules:[updated]}).modified[0].changes.map(c=>c.field),['condition_groups','set_state','set_reg']);
 });

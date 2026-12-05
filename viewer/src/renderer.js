@@ -220,6 +220,13 @@ function drawBadges(ctx, badges, cell) {
 function actionMark(ctx, action, x, y, r) {
   ctx.beginPath();
   switch (action) {
+    case 'GUARD':
+      ctx.moveTo(x-r*.5,y-r*.5);ctx.lineTo(x+r*.5,y-r*.5);
+      ctx.lineTo(x+r*.4,y+r*.2);ctx.lineTo(x,y+r*.65);ctx.lineTo(x-r*.4,y+r*.2);ctx.closePath();
+      break;
+    case 'FOLLOW':
+      line(ctx,x-r*.7,y,x-r*.3,y);
+      // The shared arrow points in the direction of travel.
     case 'MOVE':
       ctx.moveTo(x - r * 0.42, y - r * 0.65);
       ctx.lineTo(x + r * 0.48, y);

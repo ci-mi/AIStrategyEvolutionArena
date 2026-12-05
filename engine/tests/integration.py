@@ -142,7 +142,108 @@ def stress():
     print(f"100 seeds, {ticks} ticks, {draws} ties, {elapsed:.3f} s, {elapsed*10:.2f} ms/match (CLI wall time)")
 
 
+def dump(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+def migration():
+    original = json.loads(sample.read_bytes())
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "match.json"
+        for i, slot in enumerate(original["factions"]):
+            target = root / f"v2_{i}.json"
+            run("--migrate-v2", sample.parent / slot["strategy_path"], "--out", target)
+            slot["strategy_path"] = target.name
+        dump(path, original)
+        expected_hashes = json.loads(Path(__file__).with_name("migration_hashes.json").read_bytes())
+        for seed in range(10):
+            artifacts = []
+            for mode, cfg in [("v1", sample), ("v2", path)]:
+                replay_file, summary_file = root / f"{mode}.jsonl", root / f"{mode}.json"
+                run("--config", cfg, "--seed", seed, "--replay-out", replay_file, "--summary-out", summary_file)
+                artifacts.append([hashlib.sha256(f.read_bytes()).hexdigest() for f in (replay_file, summary_file)])
+            assert artifacts[0] == artifacts[1], (seed, artifacts)
+            assert artifacts[0] == expected_hashes[seed], (seed, artifacts[0])
+            print(f"seed={seed} replay={artifacts[0][0]} summary={artifacts[0][1]}")
+        gene = json.loads((sample.parent / "miner_coop.json").read_bytes())
+        condition = {"metric":"TICK", "op":"GTE", "value":0}
+        gene["generation"] = 10**499 + 7
+        for n in (7, 8):
+            gene["rules"][0]["conditions"] = [condition] * n
+            dump(root / "gene.json",gene)
+            result = json.loads(run("--migrate-v2", root / "gene.json"))
+            assert result["generation"] == gene["generation"]
+            assert result["rules"][0]["condition_groups"] == [[condition] * n]
+            dump(root / "v2.json", result)
+            assert json.loads(run("--migrate-v2",root / "v2.json")) == result
+        result["rules"][0]["condition_groups"][0].append(condition)
+        dump(root / "v2.json", result)
+        run("--migrate-v2",root / "v2.json",expected=3)
+        for key, value in [("set_state",0), ("set_reg",0), ("condition_groups",[[condition]]),
+                           ("action",{"type":"GUARD","guard_target":"CURRENT_CELL"}),
+                           ("action",{"type":"FOLLOW","follow_target":"NEAREST_ALLY"}),
+                           *(("conditions",[{**condition,"metric":m}]) for m in ("SELF_STATE","SELF_REG",
+                             "NEAREST_ENEMY_DIR","NEAREST_ALLY_DIR","NEAREST_RESOURCE_DIR","NEAREST_SIGNAL_DIR"))]:
+            invalid = json.loads(json.dumps(gene))
+            invalid["rules"][0][key] = value
+            dump(root/"invalid.json",invalid)
+            run("--migrate-v2",root/"invalid.json",expected=3)
+
+
+def batch():
+    genes = [sample.parent / p for p in ("miner_coop.json","raider_aggro.json","nomad_scout.json","v2/sentinel_fsm.json")]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rows, summaries, replays = [], [], []
+        defaults = {"max_ticks":20, "map_width":24}
+        manifest = root / "manifest.json"
+        cfg = root / "single.json"
+        for i in range(20):
+            slots = [{"strategy_path":str(genes[(i+j)%len(genes)])} for j in range(2+i%5)]
+            slots[-1]["color_hint"] = "#abcdef"
+            overrides = {"max_ticks":10+i}
+            row = {"seed":i, "factions":slots, "rules_params":overrides}
+            dump(cfg, {**row, "schema_version":"1.0.0", "rules_params":{**defaults,**overrides}})
+            run("--config",cfg,"--replay-out",root/"single.jsonl","--summary-out",root/"single-summary.json")
+            summaries.append((root/"single-summary.json").read_bytes())
+            replays.append(hashlib.sha256((root/"single.jsonl").read_bytes()).digest())
+            rows.append({**row,"replay_out":f"{i}.jsonl","summary_out":f"{i}.json"})
+        dump(manifest,{"schema_version":"1.0.0","rules_params":defaults,"matches":rows})
+        for workers in (1,4):
+            output = run("--batch",manifest,"--jobs",workers)
+            assert output == b"".join(summaries)
+            for i in range(20):
+                assert (root/f"{i}.json").read_bytes() == summaries[i]
+                assert hashlib.sha256((root/f"{i}.jsonl").read_bytes()).digest() == replays[i]
+            print(f"20 matches jobs={workers} summaries={hashlib.sha256(output).hexdigest()} "
+                  f"first replay={replays[0].hex()} first summary={hashlib.sha256(summaries[0]).hexdigest()}")
+        run("--batch",manifest,"--jobs",4,"--batch-out",root/"batch.jsonl")
+        assert (root/"batch.jsonl").read_bytes() == b"".join(summaries)
+        for extra in [("--jobs",0),("--jobs",-1),("--seed",1),("--config",sample),("--batch-out",manifest)]:
+            run("--batch",manifest,*extra,expected=2)
+        for collision in ("same.json", "SAME.JSON") if sys.platform == "win32" else ("same.json",):
+            rows[0].update(replay_out="same.json",summary_out=collision)
+            dump(manifest,{"schema_version":"1.0.0","matches":rows})
+            run("--batch",manifest,expected=2)
+            assert not (root/"same.json").exists()
+        # Same 200 seeded short matches for both timings, including process startup and JSON I/O.
+        row = {"factions":rows[0]["factions"],"rules_params":{"max_ticks":20}}
+        dump(cfg,{**row,"schema_version":"1.0.0","seed":0})
+        dump(manifest,{"schema_version":"1.0.0","matches":[{**row,"seed":i} for i in range(200)]})
+        start = time.perf_counter()
+        separate = b"".join(run("--config",cfg,"--seed",i,"--no-replay") for i in range(200))
+        mid = time.perf_counter()
+        combined = run("--batch",manifest,"--jobs",4)
+        end = time.perf_counter()
+        assert combined == separate
+        speedup = (mid-start)/(end-mid)
+        print(f"200 matches: single={mid-start:.4f}s batch={end-mid:.4f}s speedup={speedup:.2f}x "
+              f"summaries={hashlib.sha256(combined).hexdigest()}")
+        assert speedup >= 10
+
+
 if __name__ == "__main__":
     mode, executable, config = sys.argv[1:]
     exe, sample = Path(executable).resolve(), Path(config).resolve()
-    {"cli": cli, "replay": replay, "stress": stress}[mode]()
+    {"cli": cli, "replay": replay, "stress": stress, "batch": batch, "migration": migration}[mode]()

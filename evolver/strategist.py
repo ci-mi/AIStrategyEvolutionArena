@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from random import Random
 
 from .common import schema
+from .crossover import crossover
 from .rules_defaults import metric_range
 
 
@@ -46,14 +47,14 @@ def _adjust(rng, old, low, high, step):
     return rng.choice([v for v in range(max(low, center-step), min(high, center+step)+1) if v != old])
 
 
-def _condition(rng, params):
-    metric = rng.choice(_enum("metric"))
+def _condition(rng, params, v2=False):
+    metric = rng.choice(_enum("metric_v2" if v2 else "metric"))
     return {"metric": metric, "op": rng.choice(_enum("operator")),
             "value": rng.randint(*metric_range(metric, params))}
 
 
-def _action(rng, old=None):
-    branches = schema("strategy")["$defs"]["action"]["oneOf"]
+def _action(rng, old=None, v2=False):
+    branches = schema("strategy")["$defs"]["action_v2" if v2 else "action"]["oneOf"]
     choices = [b["properties"] for b in branches
                if old is None or b["properties"]["type"]["const"] != old["type"]]
     properties = rng.choice(choices)
@@ -81,6 +82,18 @@ class RandomMutator(BaseStrategist):
     def propose(self, context):
         parent, rng = context.parent, context.rng
         params = context.report.get("rules_params")
+        v2 = parent["schema_version"] == "2.0.0"
+        rate = context.report.get("crossover_rate", 0)
+        if rate and rng.random() < rate:
+            donors = [s for s in context.elite_pool if s["id"] != parent["id"] and s["rules"] != parent["rules"]]
+            if donors:
+                donor = rng.choice(donors)
+                child = crossover(parent, donor)
+                rationale = f"组合 {parent['id']} 的高优先级规则与 {donor['id']} 的中低优先级规则"
+                stem = f"s{context.lineage_slot}_g{context.next_generation:02d}"
+                child.update(id=available_id(stem, context.unavailable_ids | set(child["parent_ids"])),
+                             generation=context.next_generation, rationale=rationale)
+                return Proposal(child,rationale,{"origin":"crossover"})
         child = deepcopy(parent)
         rules = child["rules"]
         parents = [parent["id"]]
@@ -92,6 +105,8 @@ class RandomMutator(BaseStrategist):
                 rule = rng.choice(available)
                 conditions = rule["conditions"]
                 options.extend(["调整权重或优先级", "切换动作"])
+                if v2:
+                    options.extend(["设置状态","设置寄存器","编辑 OR 组"])
                 if conditions:
                     options.extend(["调整条件", "删除条件"])
                 if len(conditions) < 8:
@@ -100,16 +115,16 @@ class RandomMutator(BaseStrategist):
                     options.append("删除规则")
             if len(rules) < 32:
                 options.append("新增规则")
-                if context.elite_pool:
+                if any(v2 or e["schema_version"] == "1.0.0" for e in context.elite_pool):
                     options.append("引入精英规则")
             op = rng.choice(options)
             if op in ("新增规则", "引入精英规则"):
                 taken = touched | {r["id"] for r in rules}
                 if op == "新增规则":
                     rule = {"id": _unused_id(taken), "priority": rng.randrange(101),
-                            "weight": rng.randint(1, 100), "conditions": [], "action": _action(rng)}
+                            "weight": rng.randint(1, 100), "conditions": [], "action": _action(rng, v2=v2)}
                 else:
-                    elite = rng.choice(context.elite_pool)
+                    elite = rng.choice([e for e in context.elite_pool if v2 or e["schema_version"] == "1.0.0"])
                     rule = deepcopy(rng.choice(elite["rules"]))
                     if rule["id"] in taken:
                         rule["id"] = _unused_id(taken)
@@ -119,12 +134,23 @@ class RandomMutator(BaseStrategist):
             elif op == "删除规则":
                 rules.remove(rule)
             elif op == "切换动作":
-                rule["action"] = _action(rng, rule["action"])
+                rule["action"] = _action(rng, rule["action"], v2)
             elif op == "调整权重或优先级":
                 key = rng.choice(["weight", "priority"])
                 rule[key] = _adjust(rng, rule[key], int(key == "weight"), 100, 10)
             elif op == "添加条件":
-                conditions.append(_condition(rng, params))
+                conditions.append(_condition(rng, params, v2))
+            elif op == "设置状态":
+                rule["set_state"] = rng.randrange(8)
+            elif op == "设置寄存器":
+                rule["set_reg"] = rng.randint(-100,1000)
+            elif op == "编辑 OR 组":
+                groups = rule.setdefault("condition_groups", [])
+                group = [_condition(rng, params, True) for _ in range(rng.randint(1,3))]
+                if len(groups) < 4:
+                    groups.append(group)
+                else:
+                    groups[rng.randrange(4)] = group
             elif op == "删除条件":
                 conditions.pop(rng.randrange(len(conditions)))
             else:
@@ -182,4 +208,3 @@ class FaultInjectingStrategist(BaseStrategist):
         elif self.mode == "invalid_move":
             rule["action"] = {"type": "MOVE", "move_target": "RANDOM_WALK", "signal_type": "HELP"}
         return Proposal(s, f"故障注入 {self.mode}")
-

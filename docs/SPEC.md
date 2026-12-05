@@ -228,7 +228,7 @@ inline uint64_t tie_hash(uint64_t seed, uint64_t tag, uint64_t tick, uint64_t ke
      - `NEAREST_RESOURCE_DIR`：锁定视野内 `resource > 0` 的最近矿格（**含当前格 `dist == 0`**；同距离取 `resource` 最大，再取 `(y, x)` 行优先最小），视野内无矿返回 `-1`；
      - `NEAREST_SIGNAL_DIR`：锁定听觉半径内 `emitter_id != u.id` 的活跃信号（取 `tick_emitted` 最大，平局取 `dist` 最小，再取 `s.id` 最小，含同格 `dist == 0`），无活跃信号返回 `-1`。
 3. **条件 OR 组（`condition_groups`）**：
-   - `2.0.0` 规则除 `conditions`（AND 列表，长度 `0..8`，空数组恒真）外，可附带可选字段 `condition_groups`（长度 `1..4` 的数组，每项为长度 `1..6` 的 `condition_v2` 数组）。
+   - `2.0.0` 规则除 `conditions`（AND 列表，长度 `0..8`，空数组恒真）外，可附带可选字段 `condition_groups`（长度 `1..4` 的数组，每项为长度 `1..8` 的 `condition_v2` 数组）。
    - 规则条件总判定公式：`all_of(conditions) && (condition_groups 未提供 || any_of(group -> all_of(group), condition_groups))`。
 4. **编队跟随（`FOLLOW`）与据点守卫（`GUARD`）动作**：
    - **`FOLLOW`**（必填 `follow_target ∈ {NEAREST_ALLY, LOWEST_ENERGY_ALLY, HIGHEST_ENERGY_ALLY}`）：

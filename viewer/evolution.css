@@ -202,3 +202,9 @@
     .ab-interval > :last-child { grid-column: 1 / -1; }
 }
 #benchmark-alert { padding: 8px; border-left: 2px solid var(--accent); overflow-wrap: anywhere; }
+
+#qd-grid { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:2px; }
+#qd-grid button { min-width:0; padding:4px 0; font-size:12px; background:#174d4a; }
+#qd-grid button:disabled { background:#192127; }
+#qd-trends { display:grid; grid-template-columns:auto minmax(0,220px); align-items:center; gap:8px; color:#78cec1; }
+#qd-trends svg { width:100%; height:40px; }

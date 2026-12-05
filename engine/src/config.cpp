@@ -3,7 +3,7 @@
 
 #include <algorithm>
 #include <array>
-#include <fstream>
+#include <map>
 #include <iterator>
 #include <regex>
 #include <set>
@@ -12,11 +12,6 @@
 
 namespace arena {
 namespace {
-
-std::string path_text(const std::filesystem::path& path) {
-    const auto utf8 = path.u8string();
-    return {utf8.begin(), utf8.end()};
-}
 
 [[noreturn]] void invalid(const std::string& where, const std::string& reason) {
     throw std::invalid_argument(where + ": " + reason);
@@ -95,20 +90,6 @@ std::string normalize_numbers(std::string_view input, const std::string& where) 
     return result;
 }
 
-Json read_json(const std::filesystem::path& path) {
-    const auto where = path_text(path);
-    std::ifstream input(path, std::ios::binary);
-    if (!input) throw std::ios_base::failure("cannot open " + where);
-    input.exceptions(std::ios::badbit);
-    std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-    if (contents.find('\0') != std::string::npos) invalid(where, "unexpected NUL byte");
-    try {
-        return Json::parse(normalize_numbers(contents, where));
-    } catch (const Json::exception& e) {
-        invalid(where, e.what());
-    }
-}
-
 // After lexical normalization a floating representation can only be an integer
 // outside the native signed/unsigned range. Contract bounds themselves fit.
 bool integer_less(const Json& lhs, const Json& rhs) {
@@ -138,18 +119,22 @@ void validate(const Json& v, const Json& spec, const Json& root, const std::stri
         return;
     }
     if (spec.contains("oneOf")) {
-        size_t matches = 0;
-        for (const auto& branch : spec.at("oneOf")) {
-            try {
-                validate(v, branch, root, where);
-                ++matches;
-            } catch (const std::invalid_argument&) {
-                // Other variants may accept this action.
+        // MOVE and GUARD each have two disjoint target enums.
+        if (v.is_object() && v.contains("type")) {
+            for (const auto& branch : spec.at("oneOf")) {
+                const auto& fields = branch.at("properties");
+                if (fields.at("type").at("const") != v.at("type")) continue;
+                bool applicable = true;
+                for (const auto* key : {"move_target", "guard_target"}) {
+                    if (!fields.contains(key) || !v.contains(key)) continue;
+                    const auto ref = fields.at(key).at("$ref").get<std::string>();
+                    const auto& choices = root.at(Json::json_pointer(ref.substr(1))).at("enum");
+                    applicable = std::find(choices.begin(), choices.end(), v.at(key)) != choices.end();
+                }
+                if (applicable) { validate(v, branch, root, where); return; }
             }
         }
-        if (matches != 1)
-            invalid(where, "invalid action type or target fields: " + v.dump());
-        return;
+        invalid(where, "invalid action type or target: " + v.dump());
     }
     if (spec.contains("const") && v != spec.at("const"))
         invalid(where, "expected " + spec.at("const").dump());
@@ -185,9 +170,12 @@ void validate(const Json& v, const Json& spec, const Json& root, const std::stri
         const auto length = std::count_if(str.begin(), str.end(),
             [](unsigned char byte) { return (byte & 0xc0) != 0x80; });
         check_size(static_cast<size_t>(length), spec, "minLength", "maxLength", where);
-        if (spec.contains("pattern") &&
-            !std::regex_search(str, std::regex(spec.at("pattern").get<std::string>())))
-            invalid(where, "string does not match " + spec.at("pattern").dump());
+        if (spec.contains("pattern")) {
+            const auto& pattern = spec.at("pattern").get_ref<const std::string&>();
+            thread_local std::map<std::string, std::regex> patterns;
+            if (!std::regex_search(str, patterns.try_emplace(pattern, pattern).first->second))
+                invalid(where, "string does not match " + pattern);
+        }
     } else if (type == "integer") {
         if (!v.is_number()) invalid(where, "expected an integer");
         if (spec.contains("minimum") && integer_less(v, spec.at("minimum")))
@@ -206,23 +194,62 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Params, map_width, map_height, m
     corpse_drop_max, broadcast_cost, reproduce_threshold, reproduce_cost, child_initial_energy,
     resource_cluster_count, max_cell_resource, regen_tile_threshold, regen_interval, regen_amount)
 
-Faction load_faction(const std::filesystem::path& path, const std::string& color) {
+constexpr std::array<std::string_view, 8> actions{"IDLE","HARVEST","REPRODUCE","BROADCAST","ATTACK","MOVE","FOLLOW","GUARD"};
+constexpr std::array<std::string_view, 6> operators{"LT","LTE","EQ","NEQ","GTE","GT"};
+template<class Enum, size_t N>
+Enum lookup(const std::array<std::string_view,N>& names, std::string_view value) {
+    const auto it = std::find(names.begin(), names.end(), value);
+    if (it == names.end()) throw std::invalid_argument("invalid enum: " + std::string(value));
+    return static_cast<Enum>(it - names.begin());
+}
+} // namespace
+
+Action action_id(std::string_view name) { return lookup<Action>(actions, name); }
+std::string_view action_name(Action action) { return actions.at(static_cast<size_t>(action)); }
+Condition::Condition(std::string_view m, std::string_view o, int32_t threshold)
+    : metric(lookup<Metric>(metric_names, m)), op(lookup<Op>(operators,o)), value(threshold) {}
+
+Json parse_json(std::string_view contents, const std::string& where) {
+    if (contents.find('\0') != std::string_view::npos) invalid(where, "unexpected NUL byte");
+    Json result = Json::parse(normalize_numbers(contents, where), nullptr, false);
+    if (result.is_discarded()) invalid(where, "invalid JSON syntax");
+    return result;
+}
+
+Faction compile_strategy(const Json& doc, const std::string& where) {
     static const Json schema = Json::parse(contracts::strategy_schema);
-    const Json doc = read_json(path);
-    const auto where = path_text(path);
     validate(doc, schema, schema, where);
-    Faction faction{doc.at("id"), doc.at("name"), color, {}};
+    const bool legacy = doc.at("schema_version") == "1.0.0";
+    Faction faction{doc.at("id"), doc.at("name"), {}, {}};
     std::set<std::string> ids;
     for (const auto& row : doc.at("rules")) {
         Rule rule{};
         rule.id = row.at("id").get<std::string>();
+        if (rule.id == "__newborn__" || rule.id == "__fallback_idle__") invalid(where, "reserved rule id " + rule.id);
         if (!ids.insert(rule.id).second) invalid(where, "duplicate rule id " + rule.id);
         rule.priority = row.at("priority");
         rule.weight = row.at("weight");
-        for (const auto& c : row.at("conditions"))
-            rule.conditions.push_back({c.at("metric"), c.at("op"), c.at("value")});
+        auto conditions = [&](const Json& list) {
+            std::vector<Condition> result;
+            for (const auto& c : list) {
+                result.emplace_back(c.at("metric").get_ref<const std::string&>(),
+                    c.at("op").get_ref<const std::string&>(), c.at("value").get<int32_t>());
+                if (legacy && result.back().metric >= SelfState) invalid(where, rule.id + ": v2 sensor");
+            }
+            return result;
+        };
+        rule.conditions = conditions(row.at("conditions"));
+        if (legacy && (row.contains("condition_groups") || row.contains("set_state") || row.contains("set_reg")))
+            invalid(where, rule.id + ": v2 fields require schema_version 2.0.0");
+        if (row.contains("condition_groups"))
+            for (const auto& group : row.at("condition_groups")) rule.groups.push_back(conditions(group));
+        if (row.contains("set_state")) rule.next_state = row.at("set_state").get<int32_t>();
+        if (row.contains("set_reg")) rule.next_reg = row.at("set_reg").get<int32_t>();
         const auto& action = row.at("action");
-        rule.action = action.at("type").get<std::string>();
+        rule.action = action_id(action.at("type").get_ref<const std::string&>());
+        if (legacy && rule.action >= Action::FOLLOW) invalid(where, rule.id + ": v2 action");
+        rule.follow_target = action.value("follow_target", "");
+        rule.guard_target = action.value("guard_target", "");
         rule.move_target = action.value("move_target", "");
         rule.attack_target = action.value("attack_target", "");
         rule.signal_type = action.value("signal_type", "");
@@ -231,26 +258,49 @@ Faction load_faction(const std::filesystem::path& path, const std::string& color
     return faction;
 }
 
-} // namespace
-
-Json params_json(const Params& params) {
-    Json result;
-    to_json(result, params);
+std::string migrate_strategy_text(std::string_view source) {
+    Json strategy = parse_json(source, "strategy");
+    compile_strategy(strategy, "strategy");
+    if (strategy.at("schema_version") == "1.0.0") {
+        strategy["schema_version"] = "2.0.0";
+        for (auto& rule : strategy.at("rules")) {
+            if (!rule.at("conditions").empty()) {
+                rule["condition_groups"] = Json::array({rule.at("conditions")});
+                rule["conditions"] = Json::array();
+            }
+        }
+    }
+    // generation has no contract upper bound. Preserve its validated numeric
+    // token during migration even when it cannot fit in nlohmann's uint64.
+    auto result = strategy.dump();
+    if (!strategy.at("generation").is_number_float()) return result;
+    size_t depth = 0;
+    for (size_t i = 0; i < source.size(); ++i) {
+        char ch = source[i];
+        if (ch == '{' || ch == '[') ++depth;
+        else if (ch == '}' || ch == ']') --depth;
+        else if (ch == '"') {
+            size_t start = i++;
+            while (i < source.size() && source[i] != '"') {
+                if (source[i] == '\\') ++i;
+                ++i;
+            }
+            if (depth != 1) continue;
+            const auto colon = source.find_first_not_of(" \t\r\n", i + 1);
+            if (colon == source.npos || source[colon] != ':' ||
+                Json::parse(source.substr(start,i-start+1)) != "generation") continue;
+            const auto begin = source.find_first_not_of(" \t\r\n", colon + 1);
+            const auto end = source.find_first_of(",} \t\r\n", begin);
+            constexpr std::string_view key = "\"generation\":";
+            const auto at = result.find(key) + key.size();
+            result.replace(at,result.find_first_of(",}",at)-at,source.substr(begin,end-begin));
+            break;
+        }
+    }
     return result;
 }
 
-Config load_config(const std::filesystem::path& path) {
-    static const Json schema = Json::parse(contracts::match_config_schema);
-    static constexpr std::array palette{
-        "#2E86AB", "#D64933", "#2CA58D", "#F4A261", "#7B2CBF", "#E76F51"};
-    const auto where = path_text(path);
-    const auto doc = read_json(path);
-    validate(doc, schema, schema, where);
-    Config cfg{};
-    cfg.input_paths.push_back(path);
-    cfg.seed = doc.at("seed").get<uint64_t>();
-    if (doc.contains("rules_params")) from_json(doc.at("rules_params"), cfg.p);
-    const auto& p = cfg.p;
+static void check_params(const Params& p, const std::string& where) {
     if (p.initial_units_per_faction > p.max_units_per_faction)
         invalid(where, "initial_units_per_faction exceeds max_units_per_faction");
     if (p.initial_energy > p.max_energy) invalid(where, "initial_energy exceeds max_energy");
@@ -258,17 +308,37 @@ Config load_config(const std::filesystem::path& path) {
         invalid(where, "child_initial_energy exceeds reproduce_cost");
     if (p.child_initial_energy > p.max_energy)
         invalid(where, "child_initial_energy exceeds max_energy");
-    for (const auto& f : doc.at("factions")) {
-        const auto& ref = f.at("strategy_path").get_ref<const std::string&>();
-        if (ref.find('\0') != std::string::npos)
-            throw std::ios_base::failure("strategy_path contains a null character");
-        const auto strategy = std::filesystem::path(std::u8string(ref.begin(), ref.end()));
-        const auto resolved = path.parent_path() / strategy;
-        cfg.input_paths.push_back(resolved);
-        cfg.factions.push_back(load_faction(resolved,
-            f.value("color_hint", palette.at(cfg.factions.size()))));
-    }
+}
+
+void validate_manifest(const Json& doc) {
+    static const Json schema = Json::parse(contracts::batch_manifest_schema);
+    validate(doc, schema, schema, "manifest");
+    Params defaults;
+    if (doc.contains("rules_params")) from_json(doc.at("rules_params"), defaults);
+    check_params(defaults,"manifest.rules_params");
+}
+
+Json params_json(const Params& params) {
+    Json result;
+    to_json(result, params);
+    return result;
+}
+
+Config parse_config(const Json& doc, const std::string& where) {
+    static const Json schema = Json::parse(contracts::match_config_schema);
+    validate(doc, schema, schema, where);
+    Config cfg{};
+    cfg.seed = doc.at("seed").get<uint64_t>();
+    if (doc.contains("rules_params")) from_json(doc.at("rules_params"), cfg.p);
+    check_params(cfg.p, where);
     return cfg;
+}
+
+void bind_faction(Config& cfg, Faction strategy, const Json& slot) {
+    static constexpr std::array palette{
+        "#2E86AB", "#D64933", "#2CA58D", "#F4A261", "#7B2CBF", "#E76F51"};
+    strategy.color = slot.value("color_hint", palette.at(cfg.factions.size()));
+    cfg.factions.push_back(std::move(strategy));
 }
 
 } // namespace arena

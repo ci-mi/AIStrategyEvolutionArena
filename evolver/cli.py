@@ -17,6 +17,12 @@ from .tournament import DEFAULT_ENGINE
 
 
 def shared_arguments(parser):
+    parser.add_argument("--population-size", type=int)
+    parser.add_argument("--schedule-mode", choices=("swiss","round_robin","sampled"))
+    parser.add_argument("--crossover-rate", type=float)
+    parser.add_argument("--map-elites", "--enable-qd", action="store_true")
+    parser.add_argument("--enable-ratings", action="store_true")
+    parser.add_argument("--strategy-version", choices=("1.0.0","2.0.0"))
     parser.add_argument("--generations", type=int, default=5)
     parser.add_argument("--seeds-per-gen", type=int, default=12)
     parser.add_argument("--bench-seeds", type=int, default=16, help="每组固定基准种子数，0 关闭（0..500）")
@@ -66,7 +72,7 @@ def main(argv=None):
 
 
 def execute(args, credentials=None):
-    pop = len(args.init_strategies)
+    pop = args.population_size if args.population_size is not None else len(args.init_strategies)
     llm = None
     try:
         if args.llm_slots and (args.mutator != "hybrid" or any(s < 0 or s >= pop for s in args.llm_slots)):
@@ -83,6 +89,8 @@ def execute(args, credentials=None):
                       factions_per_match=min(3, pop) if args.factions_per_match is None else args.factions_per_match,
                       seeds_per_generation=args.seeds_per_gen, elite_count=args.elite_count,
                       max_retries=args.max_retries, rules_params=params)
+        if args.schedule_mode or pop > 12:
+            config["schedule_mode"] = args.schedule_mode or "swiss"
         run_id = args.run_id if args.run_id is not None else f"offline_{args.evolution_seed}"
         root = args.out_dir if args.out_dir else ROOT / "evolver/runs" / run_id
         strategist = RandomMutator()
@@ -99,6 +107,8 @@ def execute(args, credentials=None):
         stats = run(mutator_mode=args.mutator, llm_model=llm.model if llm else None, config=config, seed=args.evolution_seed, run_id=run_id, root=root,
                     initial_paths=args.init_strategies, engine=args.engine_bin.resolve(), workers=args.workers,
                     bench_seeds=args.bench_seeds, bench_seed=args.bench_seed, hall_size=args.hall_size,
+                    map_elites=args.map_elites, enable_ratings=args.enable_ratings, strategy_version=args.strategy_version,
+                    crossover_rate=args.crossover_rate if args.crossover_rate is not None else (0.35 if args.map_elites else 0),
                     save_replays=not args.no_save_replays, preflight=not args.no_engine_validation, strategist=strategist)
     except (ValueError, OSError, ValidationError) as exc:
         message = exc.message if isinstance(exc, ValidationError) else str(exc)

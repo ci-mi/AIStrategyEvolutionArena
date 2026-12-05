@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {gzipSync} from 'node:zlib';
+import {encodeMatch,decodeMatch,encodeGif} from '../src/share_gif.js';
+import {geneJSON,parseGeneDocument,matchArgs} from '../src/wasm_client.js';
+import {updateElo} from '../src/ladder_view.js';
+
+test('分享载荷保留中文、基因顺序和 uint64，拦截解压超限',async()=>{
+    const match={seed:'18446744073709551615',rules_params:{},factions:[{name:'守卫'},{name:'矿工'}]};
+    const payload=await encodeMatch(match);
+    assert.match(payload,/^[A-Za-z0-9_-]+$/);
+    assert.deepEqual(await decodeMatch(payload),match);
+    await assert.rejects(decodeMatch(gzipSync('a'.repeat(262145)).toString('base64url')),/256 KiB/);
+    await assert.rejects(encodeMatch({...match,seed:42}));
+    assert.equal((await decodeMatch(await encodeMatch({...match,seed:'0'.repeat(25)+'42'}))).seed,'42');
+});
+test('同时更新整数百分位 Elo，平局保持原分',()=>{
+    assert.deepEqual(updateElo([150000,150000],[1,2]),[151600,148400]);
+    assert.deepEqual(updateElo([150000,150000,150000],[1,1,1]),[150000,150000,150000]);
+});
+test('GIF89a 多帧按 LZW 解码后逐像素一致，覆盖位宽切换与字典重置',async()=>{
+    const width=150,height=100,frames=[];
+    let seed=97;
+    for(let t=0;t<2;t++) {
+        const data=new Uint8Array(width*height*4);
+        for(let i=0;i<data.length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;data[i]=seed>>>24;}
+        frames.push(data);
+    }
+    const b=Buffer.from(await encodeGif(width,height,frames,10).arrayBuffer());
+    assert.equal(b.toString('ascii',0,6),'GIF89a');assert.equal(b.readUInt16LE(6),width);assert.equal(b.readUInt16LE(8),height);
+    let p=13+768,count=0;
+    function blocks(){const seq=[];while(b[p]){const n=b[p++];seq.push(b.subarray(p,p+n));p+=n;}p++;return Buffer.concat(seq);}
+    while(b[p]!==59){
+        if(b[p]===33){p+=2;blocks();continue;}
+        assert.equal(b[p++],44);p+=4;assert.equal(b.readUInt16LE(p),width);assert.equal(b.readUInt16LE(p+2),height);
+        p+=5;assert.equal(b[p++],8);
+        const bytes=blocks(),pixels=[];let bit=0,bits=9,dict=[],prev;
+        for(;;){
+            let code=0;for(let j=0;j<bits;j++,bit++) code|=((bytes[bit>>>3]>>>(bit%8))&1)<<j;
+            if(code===257)break;
+            if(code===256){dict=Array.from({length:258},(_,i)=>[i]);bits=9;prev=null;continue;}
+            const word=dict[code]??[...prev,prev[0]];
+            pixels.push(...word);
+            if(prev && dict.length<4096){dict.push([...prev,word[0]]);if(dict.length===(1<<bits)&&bits<12)bits++;}
+            prev=word;
+            assert(bit<=8*bytes.length);
+        }
+        const src=frames[count++];assert.equal(pixels.length,width*height);
+        for(let i=0;i<pixels.length;i++)assert.equal(pixels[i],(src[4*i]&224)|((src[4*i+1]>>>3)&28)|(src[4*i+2]>>>6));
+    }
+    assert.equal(count,2);assert.equal(p,b.length-1);
+});
+
+test('工坊编辑、迁移重排与分享保留超过双精度的代数元数据',async()=>{
+    const n='9'.repeat(500),raw='{"generation":'+n+',"rules":[]}',gene=parseGeneDocument(raw);
+    const match={seed:'42',rules_params:{},factions:[gene,gene]};
+    assert.equal(geneJSON(gene),raw);
+    assert.equal(geneJSON({generation:Infinity,rules:[]},0,gene),raw);
+    assert.equal(matchArgs(match)[1],'['+raw+','+raw+']');
+    const restored=await decodeMatch(await encodeMatch(match));
+    assert.equal(geneJSON(restored.factions[1]),raw);
+});

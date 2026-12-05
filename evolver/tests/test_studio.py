@@ -103,7 +103,7 @@ def test_static_and_capabilities(studio, tmp_path):
         caps = client.json("/api/capabilities")
         assert caps["engine_available"] and caps["active_job_id"] is None
         assert caps["llm"] == dict(configured=False, model=None, base_url_host=None)
-        assert {s["path"] for s in caps["strategies"]} == set(BASE)
+        assert {s["path"] for s in caps["strategies"]} == set(BASE) | {"contracts/examples/v2/sentinel_fsm.json"}
         assert b'miner_coop.json' in client.request("/contracts/examples/")[1]
         for url in ("/.env", "/.git/HEAD", "/.venv/", "/viewer/../.env",
                     "/contracts/%2e%2e/.git/config", "/studio-runs/.env", "/viewer/build/"):

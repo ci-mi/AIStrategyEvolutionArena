@@ -16,12 +16,14 @@ def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def system_prompt(rules_params=None, protocol="patch"):
+def system_prompt(rules_params=None, protocol="patch", version="1.0.0"):
     p = resolved_rules_params(rules_params)
     defs = schema("strategy")["$defs"]
-    enums = [key + "=" + "|".join(spec["enum"]) for key, spec in defs.items() if "enum" in spec]
+    v2 = version == "2.0.0"
+    hidden = {"metric"} if v2 else {"metric_v2","follow_target","non_signal_guard_target","signal_guard_target"}
+    enums = [key + "=" + "|".join(spec["enum"]) for key, spec in defs.items() if "enum" in spec and key not in hidden]
     actions = []
-    for branch in defs["action"]["oneOf"]:
+    for branch in defs["action_v2" if v2 else "action"]["oneOf"]:
         fields = []
         for name, spec in branch["properties"].items():
             value = spec.get("const") or spec["$ref"].split("/")[-1]
@@ -43,6 +45,9 @@ def system_prompt(rules_params=None, protocol="patch"):
             '{"op":"remove","rule_id":"mine"}',
             '{"op":"add","rule":{"id":"rest","priority":0,"weight":1,"conditions":[],"action":{"type":"IDLE"}}}'
         ] if protocol == "patch" else ["输出一个完整策略 JSON，保留未修改的规则。"]),
+        *(["2.0.0：conditions 全真且至少一个可选 OR 组全真。每组 1..8 个条件，1..4 组。"
+           "modify 可更新 condition_groups/set_state/set_reg。仅中选规则写 state 0..7 和 reg -100..1000。"
+           "方向 -1 无目标、0 同格、1 北、2 东、3 南、4 西。FOLLOW 靠近友军，GUARD 守卫锚点并反击。"] if v2 else []),
         *enums, "action 仅接受以下字段组合（? 为可选，additionalProperties:false）", *actions])
 
 
@@ -81,7 +86,7 @@ def messages_for(ctx, protocol="patch", memory="", benchmark=None):
     if nemesis in rule_sets:
         opponents[nemesis] = rule_sets[nemesis]
     for opponent, rules in opponents.items():
-        hits = next(row["rule_hit_counts"] for row in standings if row["strategy_id"] == opponent)
+        hits = next((row["rule_hit_counts"] for row in standings if row["strategy_id"] == opponent), {})
         active = sorted((r for r in rules if hits.get(r["id"], 0)), key=lambda r: (-hits[r["id"]], r["id"]))[:6]
         lines.append("实战规则 " + opponent + "=" + compact([[hits[r["id"]], r] for r in active]))
     if benchmark:
@@ -90,7 +95,7 @@ def messages_for(ctx, protocol="patch", memory="", benchmark=None):
         lines.append("本代冠军1v1短板=" + compact([benchmark["champion_id"], weakest["opponent_id"], weakest["stats"]["win_rate"]]))
     if ctx.attempt > 1 and ctx.previous_errors:
         lines.extend(["previous_errors 逐条定向修复：", *ctx.previous_errors])
-    return [dict(role="system", content=system_prompt(ctx.report.get("rules_params"), protocol)), dict(role="user", content="\n".join(lines))]
+    return [dict(role="system", content=system_prompt(ctx.report.get("rules_params"), protocol, parent["schema_version"])), dict(role="user", content="\n".join(lines))]
 
 
 def extract(text):
@@ -211,9 +216,7 @@ class HybridStrategist(BaseStrategist):
     def propose(self, context):
         if context.lineage_slot in self.assigned_slots(context.report["standings"]):
             return self.llm.propose(context)
-        proposal = self.random.propose(context)
-        proposal.metadata["origin"] = "mutated"
-        return proposal
+        return self.random.propose(context)
 
     def checkpoint(self):
         self.llm.checkpoint()

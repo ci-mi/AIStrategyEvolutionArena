@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
+#include <array>
+#include <optional>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -42,8 +44,31 @@ struct Params {
     int32_t regen_amount = 2;
 };
 
+enum Metric : uint8_t {
+    SelfEnergy, CellResource, Tick, FactionCount, AdjacentFree, VisibleEnemies, VisibleAllies,
+    AdjacentEnemies, AdjacentAllies, NearestEnemyDist, NearestEnemyEnergy, NearestAllyDist,
+    NearestResourceDist, MaxResource, AllyOre, AllyHelp, AllyRally, AllyDanger,
+    EnemyOre, EnemyHelp, EnemyRally, EnemyDanger, SelfState, SelfReg, EnemyDir, AllyDir, ResourceDir, SignalDir, MetricCount
+};
+
+inline constexpr std::array<std::string_view, MetricCount> metric_names{
+    "SELF_ENERGY", "CELL_RESOURCE", "TICK", "FACTION_UNIT_COUNT", "ADJACENT_FREE_CELLS",
+    "VISIBLE_ENEMY_COUNT", "VISIBLE_ALLY_COUNT", "ADJACENT_ENEMY_COUNT", "ADJACENT_ALLY_COUNT",
+    "NEAREST_ENEMY_DIST", "NEAREST_ENEMY_ENERGY", "NEAREST_ALLY_DIST", "NEAREST_RESOURCE_DIST",
+    "MAX_VISIBLE_RESOURCE", "HEARD_ALLY_SIGNAL_RICH_ORE", "HEARD_ALLY_SIGNAL_HELP",
+    "HEARD_ALLY_SIGNAL_RALLY", "HEARD_ALLY_SIGNAL_DANGER", "HEARD_ENEMY_SIGNAL_RICH_ORE",
+    "HEARD_ENEMY_SIGNAL_HELP", "HEARD_ENEMY_SIGNAL_RALLY", "HEARD_ENEMY_SIGNAL_DANGER",
+    "SELF_STATE", "SELF_REG", "NEAREST_ENEMY_DIR", "NEAREST_ALLY_DIR", "NEAREST_RESOURCE_DIR", "NEAREST_SIGNAL_DIR"
+};
+
+enum class Op : uint8_t { LT, LTE, EQ, NEQ, GTE, GT };
+enum class Action : uint8_t { IDLE, HARVEST, REPRODUCE, BROADCAST, ATTACK, MOVE, FOLLOW, GUARD };
+Action action_id(std::string_view name);
+std::string_view action_name(Action action);
 struct Condition {
-    std::string metric, op;
+    Metric metric;
+    Op op;
+    Condition(std::string_view metric_name, std::string_view op_name, int32_t threshold);
     int32_t value;
 };
 
@@ -51,7 +76,10 @@ struct Rule {
     std::string id;
     int32_t priority, weight;
     std::vector<Condition> conditions;
-    std::string action, move_target, attack_target, signal_type;
+    Action action = Action::IDLE;
+    std::string move_target, attack_target, signal_type, guard_target, follow_target;
+    std::vector<std::vector<Condition>> groups;
+    std::optional<int32_t> next_state, next_reg;
 };
 
 struct Faction {
@@ -63,10 +91,14 @@ struct Config {
     uint64_t seed;
     Params p;
     std::vector<Faction> factions;
-    std::vector<std::filesystem::path> input_paths;
 };
 
-Config load_config(const std::filesystem::path& path);
+Json parse_json(std::string_view text, const std::string& where);
+Faction compile_strategy(const Json& strategy, const std::string& where);
+std::string migrate_strategy_text(std::string_view strategy);
+Config parse_config(const Json& doc, const std::string& where);
+void bind_faction(Config& config, Faction strategy, const Json& slot);
+void validate_manifest(const Json& manifest);
 Json params_json(const Params& params);
 
 } // namespace arena

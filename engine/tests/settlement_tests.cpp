@@ -156,6 +156,8 @@ void reproduction() {
     {
         auto w = reproducing();
         add(w, {3,3}, 100); add(w, {12,12}, 100);
+        w.units[0].state=w.units[1].state=7;
+        w.units[0].reg=w.units[1].reg=-30;
         Json events;
         settle(w, {act("REPRODUCE"), act("REPRODUCE")}, &events);
         const I winner = tie_hash(19,6,0,1) > tie_hash(19,6,0,2) ? 0 : 1;
@@ -166,6 +168,7 @@ void reproduction() {
         const std::array<Pos,4> offsets = {Pos{0,-1}, Pos{1,0}, Pos{0,1}, Pos{-1,0}};
         const auto delta = offsets[tie_hash(19,7,0,winner+1) % 4];
         check(w.units[2].pos == Pos{pos.x + delta.x, pos.y + delta.y}, "reproduction starts in hashed direction");
+        check(w.units[2].state==0 && w.units[2].reg==0, "newborn registers initialized independently");
         check(w.units[2].energy == 45 && w.units[2].born_tick == 0 && w.stats[0].births == 1 &&
               w.stats[0].rule_hit_counts.at("REPRODUCE") == 2 && w.stats[0].rule_hit_counts.size() == 1,
               "newborn receives neither upkeep nor rule hit");

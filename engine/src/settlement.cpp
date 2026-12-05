@@ -57,7 +57,7 @@ std::vector<bool> combat(World& w, const std::vector<Intent>& intents, Json* eve
     std::vector<std::vector<I>> attackers(w.units.size());
     for (I i = 0; i < static_cast<I>(w.units.size()); ++i) {
         auto& u = w.units[i];
-        if (u.action != "ATTACK") continue;
+        if (u.action != "ATTACK" && !(u.action == "GUARD" && intents[i].target_id != 0)) continue;
         const I target_id = intents[i].target_id;
         const auto target = std::lower_bound(w.units.begin(), w.units.end(), target_id,
             [](const Unit& candidate, I id) { return candidate.id < id; });
@@ -96,7 +96,10 @@ std::vector<bool> combat(World& w, const std::vector<Intent>& intents, Json* eve
         auto priority = [&](I index) {
             return tie_hash(w.config.seed, bounty_remainder_tag, w.tick, w.units[index].id);
         };
-        std::sort(contributors.begin(), contributors.end(), [&](I a, I b) { return priority(a) > priority(b); });
+        std::sort(contributors.begin(), contributors.end(), [&](I a, I b) {
+            const auto left = priority(a), right = priority(b);
+            return left != right ? left > right : w.units[a].id < w.units[b].id;
+        });
         const I count = static_cast<I>(contributors.size());
         const I base = p.kill_bounty / count;
         const I remainder = p.kill_bounty % count;
@@ -133,7 +136,7 @@ void movement(World& w, const std::vector<Intent>& intents, const std::vector<bo
         if (killed[i]) continue;
         auto& u = w.units[i];
         occupant[tile(w,u.pos)] = i;
-        if (u.action != "MOVE") continue;
+        if (u.action != "MOVE" && !intents[i].formation_move) continue;
         if (!in_bounds(w, intents[i].dst)) throw InvariantError("move destination outside grid");
         u.energy -= w.config.p.move_cost;
         movers.push_back(i);
@@ -219,7 +222,10 @@ void reproduce(World& w, const std::vector<bool>& killed, std::vector<I>& occupa
         if (u.action == "REPRODUCE" && u.energy >= p.reproduce_threshold) parents.push_back(i);
     }
     auto priority = [&](I i) { return tie_hash(w.config.seed, reproduction_order_tag, w.tick, w.units[i].id); };
-    std::sort(parents.begin(), parents.end(), [&](I a,I b) { return priority(a) > priority(b); });
+    std::sort(parents.begin(), parents.end(), [&](I a, I b) {
+        const auto left = priority(a), right = priority(b);
+        return left != right ? left > right : w.units[a].id < w.units[b].id;
+    });
     for (I i : parents) {
         auto& parent = w.units[i];
         if (faction_counts[parent.faction] >= p.max_units_per_faction) continue;
@@ -269,6 +275,10 @@ void metabolize(World& w, const std::vector<bool>& killed, Json* events) {
 void settle(World& w, const std::vector<Intent>& intents, Json* events) {
     if (intents.size() != w.units.size()) throw InvariantError("missing tick intent");
     if (events) *events = Json::array();
+    for (size_t i = 0; i < intents.size(); ++i) {
+        if (intents[i].next_state) w.units[i].state = *intents[i].next_state;
+        if (intents[i].next_reg) w.units[i].reg = *intents[i].next_reg;
+    }
     broadcast(w,intents,events);
     const auto killed = combat(w,intents,events);
     std::vector<I> occupant(w.resources.size(), -1);

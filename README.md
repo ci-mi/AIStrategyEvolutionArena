@@ -7,7 +7,7 @@
 | [contracts/](contracts/) | 策略、对局、回放和演化统计的 JSON Schema 与示例。游戏规则见 [SPEC](docs/SPEC.md)。 |
 | [engine/](engine/HANDOFF.md) | C++20 命令行引擎 `arena_sim`，生成 JSONL 回放和 JSON 终局摘要。 |
 | [evolver/](evolver/README.md) | Python 批量对局和多代演化，输出策略、战报及 `generation_stats.json`。 |
-| [viewer/](viewer/README.md) | 浏览器回放、演化分析与运行控制台，使用原生 JavaScript。 |
+| [viewer/](viewer/README.md) | 浏览器回放、演化分析、运行控制台与离线策略工坊，使用原生 JavaScript。 |
 
 ## Windows 快速开始
 
@@ -60,8 +60,13 @@ if ($LASTEXITCODE -ne 0) { throw '引擎构建或 CTest 失败' }
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m pytest
-node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs
-node viewer/tests/browser.mjs
+node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs viewer/tests/wasm.test.mjs viewer/tests/share_gif.test.mjs
+node viewer/tests/benchmark.mjs
+node viewer/tests/browser.mjs --long
 ```
 
 无头验收使用 CTest 生成的回放。浏览器装在其他位置时，设置 `VIEWER_BROWSER` 为可执行文件路径。测试将 Chromium 配置和运行数据放在系统临时目录，全部断言通过后把本次截图复制到 `viewer/build/`。
+
+## 离线策略工坊
+
+从仓库根目录启动静态服务器，打开 [策略工坊](http://127.0.0.1:8765/viewer/?mode=workshop) 即可编辑策略、试战和参加本地定级赛。构建 WASM、分享回放与导出 GIF 的步骤见 [回放器说明](viewer/README.md)。各波次的文件清单、实测条件与逐种子 SHA256 见 [T10–T12 验收记录](docs/T10_12_ACCEPTANCE.md)。

@@ -62,6 +62,25 @@ def test_four_arms(tmp_path,monkeypatch):
             assert key.encode() not in artifact.read_bytes()
 
 
+def test_expanded_hybrid_slots_keep_crossover_origin(tmp_path, monkeypatch):
+    settings = tmp_path / "empty.env"
+    settings.touch()
+    key = uuid4().hex
+    monkeypatch.setenv("LLM_API_KEY", key)
+    with endpoint(expected_key=key) as (url, _):
+        arms = tmp_path / "arms.json"
+        arms.write_text(json.dumps([dict(id="mix", mutator="hybrid", llm_model="mock",
+                                         llm_base_url=url, llm_slots=[7])]))
+        root = tmp_path / "out"
+        assert main(["--arms-json",str(arms),"--out-dir",str(root),"--env-file",str(settings),
+                     "--population-size","8","--crossover-rate","1","--generations","2",
+                     "--seeds-per-gen","1","--bench-seeds","0","--rules-param","max_ticks=10"]) == 0
+    standings = read_json(root/"mix/generation_stats.json")["generations"][1]["standings"]
+    random_rows = [r for r in standings if r["origin"] in {"crossover", "mutated"}]
+    assert any(r["origin"] == "crossover" and len(r["parent_ids"]) == 2 for r in random_rows)
+    assert read_json(root/"ab_report.json")["arms"][0]["hybrid_slot_comparison"]["random"]["count"] == len(random_rows)
+
+
 def test_hybrid_comparison_preserves_elite_creator_attribution():
     from evolver.ab_eval import hybrid_comparison
     def row(slot, sid, rank, origin, score, win):

@@ -17,7 +17,8 @@ def _number(token, *, integer_token=False):
     value = Decimal(token)
     if integer_token or not value.is_finite() or value != value.to_integral_value():
         raise ValueError(f"expected a finite integer, got {token}")
-    if value.adjusted() > 308:
+    # Bound expansion for object APIs. The migration CLI preserves large exponents as text.
+    if value and value.adjusted() >= 4300:
         raise ValueError(f"number too large: {token}")
     return int(value)
 
@@ -46,9 +47,10 @@ def format_error(err):
         if not matching:
             types = sorted({b["properties"]["type"]["const"] for b in branches})
             return prefix + f"expected action type in {types}, got {err.instance!r}"
-        if action.get("type") == "MOVE":
-            selected = [b for b in matching if action.get("move_target") in
-                        defs[b["properties"]["move_target"]["$ref"].split("/")[-1]]["enum"]]
+        if action.get("type") in ("MOVE", "GUARD"):
+            target = "move_target" if action["type"] == "MOVE" else "guard_target"
+            selected = [b for b in matching if action.get(target) in
+                        defs[b["properties"][target]["$ref"].split("/")[-1]]["enum"]]
             matching = selected or matching
         descriptions = []
         for branch in matching:
@@ -86,6 +88,11 @@ class StrategyGatekeeper:
                     if rid in ("__newborn__", "__fallback_idle__"):
                         errors.append(f"semantic @ rules[{idx}].id: reserved rule id {rid!r}")
                     seen.add(rid)
+                    if obj["schema_version"] == "1.0.0":
+                        extras = set(rule) & {"condition_groups","set_state","set_reg"}
+                        if extras or rule["action"]["type"] in ("FOLLOW","GUARD") or any(
+                                c["metric"] not in schema("strategy")["$defs"]["metric"]["enum"] for c in rule["conditions"]):
+                            errors.append(f"semantic @ rules[{idx}]: v2 features require schema_version 2.0.0")
                 # Python regex '$' can match immediately before a final newline.
                 ids = [obj["id"], *obj["parent_ids"], *seen]
                 if any(rid.endswith("\n") for rid in ids):
@@ -93,4 +100,3 @@ class StrategyGatekeeper:
             return ValidationResult(not errors, None if errors else obj, errors)
         except (ValueError, TypeError, RecursionError, OverflowError, ArithmeticError) as exc:
             return ValidationResult(False, None, [f"JSON: {exc}"])
-

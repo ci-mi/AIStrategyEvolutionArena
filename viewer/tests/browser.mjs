@@ -23,7 +23,7 @@ const browser=process.env.VIEWER_BROWSER || [
     '/usr/bin/chromium','/usr/bin/google-chrome'
 ].find(existsSync);
 assert(browser,'Set VIEWER_BROWSER to a Chromium executable');
-const python=path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python');
+const python=process.env.VIEWER_PYTHON || path.join(root,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python');
 const screenshotNames=[];
 const sampleStats='contracts/examples/sample_generation_stats.json';
 const staticApiRequests=[];
@@ -36,7 +36,7 @@ const server=createServer(async(req,res)=>{
     const directory = pathname.startsWith('/fixture/') ? path.join(run,pathname.slice(9)) : path.join(root,pathname.slice(1));
     if (pathname.endsWith('/') && pathname!=='/viewer/' &&
         (['/','/contracts/examples/','/engine/','/engine/build/','/engine/build/reproducibility/'].includes(pathname) ||
-         /^\/fixture\/(?:ab\/(?:[\w-]+\/)?)?(?:replays\/|gen_\d+\/(?:strategies\/)?)?$/.test(pathname))) {
+         /^\/fixture\/(?:qd\/|ab\/(?:[\w-]+\/)?)?(?:replays\/|gen_\d+\/(?:strategies\/)?)?$/.test(pathname))) {
         const entries=await readdir(directory,{withFileTypes:true});
         const names=entries.filter(f=>pathname+f.name!==missingStrategy &&
             !(missingUsage && f.name==='llm_usage.json') &&
@@ -48,8 +48,10 @@ const server=createServer(async(req,res)=>{
     }
     const name=pathname==='/viewer/' ? 'viewer/index.html' : pathname.slice(1);
     const permitted=/^viewer\/(?:index\.html|[\w-]+\.css|src\/[\w-]+\.js)$/.test(name)
-        || [realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
-        || /^fixture\/(?:ab\/(?:[\w-]+\/)?)?(?:(?:generation_stats|benchmark|ab_report|llm_usage|lineage_memory)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
+        || /^viewer\/wasm\/arena_sim\.(js|wasm)$/.test(name)
+        || /^contracts\/examples\/(miner_coop|nomad_scout|raider_aggro|v2\/sentinel_fsm)\.json$/.test(name)
+        || ['contracts/strategy.schema.json','contracts/map_elites.schema.json',realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
+        || /^fixture\/(?:qd\/|ab\/(?:[\w-]+\/)?)?(?:(?:generation_stats|benchmark|map_elites|ab_report|llm_usage|lineage_memory)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
     if (name==='fixture/llm_usage.json') {
         usageRequests++;
         if (missingUsage) {res.writeHead(404).end();return;}
@@ -62,13 +64,13 @@ const server=createServer(async(req,res)=>{
     if (!permitted || pathname===missingStrategy || (missing && name===realPath)) {res.writeHead(404).end();return;}
     try {
         const data=await readFile(name.startsWith('fixture/') ? path.join(run,name.slice(8)) : path.join(root,name));
-        const types={'.js':'text/javascript','.html':'text/html','.css':'text/css','.json':'application/json'};
-        res.writeHead(200,{'Link':'<./>; rel="index"','Content-Type':(types[path.extname(name)]||'text/plain')+'; charset=utf-8','Cache-Control':'no-store'}).end(data);
+        const types={'.wasm':'application/wasm','.js':'text/javascript','.html':'text/html','.css':'text/css','.json':'application/json'};
+        res.writeHead(200,{'Link':'<./>; rel="index"','Content-Type':name.endsWith('.wasm') ? 'application/wasm' : (types[path.extname(name)]||'text/plain')+'; charset=utf-8','Cache-Control':'no-store'}).end(data);
     } catch {res.writeHead(404).end();}
 });
 let proc;
 const errors=[], pending=new Map();
-const studioResponses=[];
+const studioResponses=[], evolutionRequests=[];
 let studioProcess, studioOrigin;
 let session, serial=0, buffer=Buffer.alloc(0);
 function receiveBrowserData(chunk) {
@@ -78,6 +80,11 @@ function receiveBrowserData(chunk) {
         const m=JSON.parse(buffer.subarray(0,end).toString());
         buffer=buffer.subarray(end+1);
         if (m.id && pending.has(m.id)) {pending.get(m.id)(m);pending.delete(m.id);}
+        if (m.method==='Network.requestWillBeSent' && studioOrigin) {
+            const req=m.params.request;
+            if (req.method==='POST' && req.url===studioOrigin+'/api/evolutions')
+                evolutionRequests.push(JSON.parse(req.postData));
+        }
         if (m.method==='Network.responseReceived' && studioOrigin) {
             const {url,status}=m.params.response;
             if (url.startsWith(studioOrigin+'/')) studioResponses.push({path:new URL(url).pathname,status});
@@ -105,7 +112,8 @@ async function until(expression,timeoutMs=5000) {
     while (Date.now()<deadline) {if(await evaluate(expression))return;await sleep(30);}
     const status=await evaluate("document.querySelector('#status')?.textContent");
     const monitor=await evaluate("document.querySelector('#studio-job-monitor')?.innerText");
-    throw Error('UI timeout: '+expression+' / '+status+' / '+(monitor??''));
+    const workshop=await evaluate("document.querySelector('#work-message')?.textContent");
+    throw Error('UI timeout: '+expression+' / '+status+' / '+workshop+' / '+(monitor??'')+' / '+JSON.stringify(errors));
 }
 const el=id=>'document.getElementById('+JSON.stringify(id)+')';
 const click=id=>evaluate(el(id)+'.click()');
@@ -220,6 +228,7 @@ async function checkReports(frame,type) {
     await evaluate('document.querySelector("[data-layer=announcements]").click()');
     assert(await evaluate('!'+host+'.hidden'));
 }
+const change = (id,value)=>evaluate(el(id)+'.value='+JSON.stringify(value)+';'+el(id)+'.dispatchEvent(new Event("change"))');
 async function changeLayer(layer) {
     const canvas=el('map');
     return evaluate('(()=>{const before='+canvas+'.toDataURL();const b=document.querySelector(\'[data-layer="'+layer+'"]\');b.click();const after='+canvas+'.toDataURL();b.click();return before!==after})()');
@@ -327,7 +336,7 @@ async function checkLiveStudio() {
     }
     assert(await evaluate(field('match','auto_watch')+'.checked'));
     assert.equal(await evaluate(field('match','max_ticks')+'.value'),'200');
-    for (const [name,value] of [['generations','5'],['seeds_per_generation','3'],['bench_seeds','0'],['elite_count','1'],['max_ticks','150']]) {
+    for (const [name,value] of [['crossover_rate',''],['generations','5'],['seeds_per_generation','3'],['bench_seeds','0'],['elite_count','1'],['max_ticks','150']]) {
         assert.equal(await evaluate(field('evo',name)+'.value'),value);
     }
     assert.equal(await evaluate(field('match','map_preset')+'.value'),'32x32');
@@ -401,6 +410,20 @@ async function checkLiveStudio() {
     await until(analysisAction+'!==undefined');
     await evaluate(analysisAction+'.click()');
     await until(el('stats-mode')+'.getAttribute("aria-pressed")==="true" && '+el('overview')+'.textContent.includes("browser_random")');
+    assert.equal('crossover_rate' in evolutionRequests.find(r=>r.run_id===runId),false);
+    await click('studio-mode');
+    const zeroRun='browser_zero_crossover';
+    await setField('evo','run_id',zeroRun);
+    await setField('evo','generations',1);
+    await setField('evo','bench_seeds',0);
+    await setField('evo','crossover_rate',0);
+    await evaluate(field('evo','map_elites')+'.checked=true');
+    await click('run-evolution');
+    await until(el('studio-job-monitor')+'.textContent.includes('+JSON.stringify(zeroRun)+') && '+
+        selector('#studio-job-monitor[data-status=succeeded]')+'!==null',60000);
+    const explicit=evolutionRequests.find(r=>r.run_id===zeroRun);
+    assert.equal(explicit.map_elites,true);
+    assert.equal(explicit.crossover_rate,0);
     for (const [route,status] of [['/api/capabilities',200],['/api/jobs',200],['/api/matches',202],['/api/evolutions',202]]) {
         assert(studioResponses.some(r=>r.path===route && r.status===status),route);
     }
@@ -441,6 +464,8 @@ try {
         '        if not code:',
         '            os.environ["LLM_BASE_URL"] = f"http://127.0.0.1:{mock.server_port}/v1"',
         '            code = compare(["--models","browser-mock","--protocols","patch","--include-random","--generations","2","--seeds-per-gen","1","--bench-seeds","1","--rules-param","max_ticks=10","--out-dir",str(Path(sys.argv[1])/"ab")])',
+        '        if not code:',
+        '            code = main(["--population-size","32","--schedule-mode","swiss","--strategy-version","2.0.0","--map-elites","--crossover-rate","0.35","--out-dir",str(Path(sys.argv[1])/"qd"),"--generations","2","--seeds-per-gen","1","--rules-param","max_ticks=15","--run-id","viewer_qd"])',
         '    finally:',
         '        mock.shutdown()',
         '    sys.exit(code)'
@@ -462,6 +487,78 @@ try {
     await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
     await metrics(1280,800,1);
     await checkStaticStudio(url);
+    await send('Page.navigate',{url:url+'?stats=../fixture/qd/generation_stats.json'});
+    await until(el('qd-grid')+'?.children.length===64');
+    await change('metric','elo');
+    await evaluate("document.querySelector('#qd-grid button:enabled').click()");
+    assert((await content('qd-elite')).includes('Elo'));
+    assert.equal(await evaluate("document.querySelectorAll('#evo-matrix tbody tr').length"),32);
+    await metrics(390,844,2);assert(await evaluate('document.documentElement.scrollWidth<=390'));
+    await metrics(1280,800,1);console.log('32-slot MAP-Elites grid, elite selection, Elo and mobile matrix passed');
+    await send('Page.navigate',{url:url+'?mode=workshop'});
+    await until(el('work-message')+'?.textContent.includes("校验通过")');
+    await change('template','3');
+    await evaluate("const weight=document.querySelector('#rule-cards input[type=number]'); weight.value=51; weight.dispatchEvent(new Event('change'))");
+    await evaluate(`(()=>{
+        const field=document.getElementById('gene-json'), gene=JSON.parse(field.value);
+        gene.rules.unshift(...['GUARD','FOLLOW'].map((type,i)=>({
+            id:'cycle_'+i,priority:100,weight:1,conditions:[{metric:'SELF_STATE',op:'EQ',value:i}],
+            action:i?{type,follow_target:'NEAREST_ALLY'}:{type,guard_target:'CURRENT_CELL'},set_state:1-i,set_reg:7
+        })));
+        field.value=JSON.stringify(gene);field.dispatchEvent(new Event('input'));
+    })()`);
+    await until("document.querySelector('#rule-cards summary')?.textContent.includes('cycle_0')");
+    await evaluate(el('trial-seed')+'.value="9007199254740993"');
+    await click('trial');
+    await until(el('status')+'.textContent.includes("工坊试战")',15000);
+    assert.equal(await content('seed'),'9007199254740993');
+    const intercept=()=>evaluate("Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async()=>{}});window.savedBlob=null;URL.createObjectURL=(b)=>{window.savedBlob=b;return 'blob:test'};HTMLAnchorElement.prototype.click=()=>{}");
+    const digest=()=>evaluate("savedBlob.arrayBuffer().then(b=>crypto.subtle.digest('SHA-256',b)).then(b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join(''))");
+    await click('exports');await intercept();await click('jsonl-export');const trialHash=await digest();
+    await click('share-match');await until(el('share-url')+'.value.includes("#match=")');
+    const shared=await evaluate(el('share-url')+'.value');
+    await evaluate(el('gif-start')+'.value=0;'+el('gif-end')+'.value=2');await click('gif-export');
+    assert.equal(await evaluate('savedBlob.slice(0,6).text()'),'GIF89a');assert(await evaluate('savedBlob.size>800'));
+    await send('Page.navigate',{url:shared});await until(el('status')+'?.textContent.includes("分享对局")',15000);
+    await click('exports');await intercept();await click('jsonl-export');assert.equal(await digest(),trialHash);
+    const marked=await evaluate(`(async()=>{
+        const frames=(await savedBlob.text()).trim().split('\\n').map(JSON.parse).filter(r=>r.record_type==='frame');
+        return ['GUARD','FOLLOW'].map(action=>{
+            for(const frame of frames) {
+                const unit=frame.units.find(u=>u.action===action && (u.state || u.reg));
+                if(unit) return {tick:frame.tick,...unit};
+            }
+        });
+    })()`);
+    await click('close-export');
+    for(const [i,unit] of marked.entries()) {
+        assert(unit,'Missing 2.0 action in seeded trial');
+        await seek(unit.tick);await clickPoint(await cellPoint(unit.x,unit.y,32,32));
+        const detail=await content('inspector');
+        assert(detail.includes(i?'跟随':'守卫') && detail.includes((unit.state??0)+' / '+(unit.reg??0)));
+    }
+    await click('workshop-mode');await until(el('work-message')+'?.textContent.includes("校验通过")');
+    await click('ladder-tab');
+    const originalPool=await content('ladder-pool');
+    const challenger=await evaluate(el('gene-json')+'.value');
+    const fractional=challenger.replace(/"generation":\s*\d+/, '"generation":1.00000000000000001');
+    assert.notEqual(fractional,challenger);
+    await evaluate('(()=>{const dt=new DataTransfer();dt.items.add(new File(['+JSON.stringify(fractional)+
+        '],"invalid.json"));const input=document.getElementById("ladder-files");input.files=dt.files;input.dispatchEvent(new Event("change"));})()');
+    await until(el('work-message')+'.textContent.includes("fractional")');
+    assert.equal(await content('ladder-pool'),originalPool);
+    await evaluate(el('gene-json')+'.value='+JSON.stringify(fractional));
+    await click('ladder-run');await until('!'+el('ladder-run')+'.disabled');
+    assert((await content('work-message')).includes('fractional'));
+    assert.equal(await evaluate(el('ladder-results')+'.rows.length'),0);
+    await evaluate(el('gene-json')+'.value='+JSON.stringify(challenger));
+    await click('ladder-run');await until(el('ladder-board')+'.rows.length===1',30000);
+    assert.equal(await evaluate(el('ladder-results')+'.rows.length'),5);
+    assert((await content('ladder-board')).includes('/15'));
+    await metrics(390,844,2);assert(await evaluate('document.documentElement.scrollWidth<=390'));await click('editor-tab');
+    assert(await evaluate('document.documentElement.scrollWidth<=390'));await checkTypeScale('策略工坊');
+    await metrics(1280,800,1);console.log('Workshop, 15 ladder matches, GIF89a and shared replay SHA256 '+trialHash);
+    assert.deepEqual(errors,[]);
     await send('Page.navigate',{url:url+'?replay=../'+realPath});
     await until(el('status')+'?.textContent.includes("'+frames.length+' 帧")');
     assert.equal(await content('seed'),String(header.seed));
@@ -651,7 +748,6 @@ try {
     await until(el('overview')+'?.textContent.includes("browser-mock")');
     assert(await evaluate(el('battlefield')+'.hidden'));
     assert((await content('overview')).includes('viewer_mock'));
-    const change = (id,value)=>evaluate(el(id)+'.value='+JSON.stringify(value)+';'+el(id)+'.dispatchEvent(new Event("change"))');
     assert.equal(await evaluate(el('metric')+'.options.length'),6);
     const pickMatrix = (gen,slot)=>evaluate(`document.querySelector('[data-matrix-gen="${gen}"][data-matrix-slot="${slot}"]').click()`);
     const selectedRow = (g,s)=>stats.generations[g].standings.find(r=>r.lineage_slot===s);

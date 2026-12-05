@@ -237,7 +237,7 @@ class StudioJobManager:
 
     def _strategies(self):
         examples = ROOT / "contracts/examples"
-        paths = [(p, examples, "baseline") for p in dict.fromkeys((*BASELINES, *sorted(examples.glob("*.json"))))]
+        paths = [(p, examples, "baseline") for p in dict.fromkeys((*BASELINES, examples/"v2/sentinel_fsm.json", *sorted(examples.glob("*.json"))))]
         # os.walk does not follow symlinks. Prune reparse points and hidden trees explicitly on Windows.
         for folder, directories, files in os.walk(self.runs_dir):
             parent = Path(folder)
@@ -328,6 +328,17 @@ class StudioJobManager:
                     result["benchmark_url"] = benchmark_url
             except (OSError, ValueError):
                 pass  # An incomplete optional report must not hide a valid run.
+        archive = directory / "map_elites.json"
+        archive_url = self._artifact(archive)
+        if archive_url:
+            try:
+                data = read_json(archive)
+                if (validator("map_elites").is_valid(data)
+                        and all(data[k] == stats[k] for k in ("run_id","created_at","engine_version"))
+                        and len(data["generations"]) == len(stats["generations"])):
+                    result["map_elites_url"] = archive_url
+            except (OSError, ValueError):
+                pass
         relative = stats["generations"][-1].get("representative_replay")
         if isinstance(relative, str):
             path = directory / relative
@@ -453,7 +464,8 @@ class StudioJobManager:
             evolution = kind == "evolution"
             allowed = ({"mutator", "strategies", "generations", "seeds_per_generation", "evolution_seed", "elite_count",
                         "bench_seeds", "bench_seed", "hall_size", "factions_per_match", "run_id", "rules_params",
-                        "llm_base_url", "llm_model", "llm_protocol", "llm_slots"} if evolution
+                        "llm_base_url", "llm_model", "llm_protocol", "llm_slots", "population_size",
+                        "schedule_mode","crossover_rate","map_elites","enable_ratings","strategy_version"} if evolution
                        else {"strategies", "seed", "rules_params"})
             require(set(body) <= allowed, "请求包含不支持的字段")
             encoded = json.dumps(body, ensure_ascii=False)
@@ -464,7 +476,7 @@ class StudioJobManager:
             catalog = self._strategies()
             defaults = [p.relative_to(ROOT).as_posix() for p in BASELINES]
             refs = body.get("strategies", defaults if evolution else None)
-            maximum = 12 if evolution else 6
+            maximum = 64 if evolution else 6
             require(isinstance(refs, list) and 2 <= len(refs) <= maximum, f"请选择 2 至 {maximum} 个策略")
             require(all(isinstance(p, str) and p in catalog for p in refs), "策略路径不在可用清单内")
             paths = [catalog[p][0] for p in refs]
@@ -482,13 +494,28 @@ class StudioJobManager:
                 bench_seeds = integer(body.get("bench_seeds", 0), 0, 200, "基准种子数")
                 bench_seed = integer(body.get("bench_seed", DEFAULT_BENCHMARK_SEED), 0, 2**64-1, "基准种子")
                 hall_size = integer(body.get("hall_size", 8), 0, 32, "名人堂容量")
-                elite = integer(body.get("elite_count"), 1, len(paths), "精英数")
-                factions = integer(body.get("factions_per_match", min(3, len(paths))), 2, min(6, len(paths)), "每局阵营数")
-                argv = [sys.executable, "-B", "-m", "evolver", *self._llm_args(body, env, len(paths)),
+                population = integer(body.get("population_size",len(paths)),len(paths),64,"种群大小")
+                elite = integer(body.get("elite_count"), 1, population, "精英数")
+                factions = integer(body.get("factions_per_match", min(3, population)), 2, min(6, population), "每局阵营数")
+                argv = [sys.executable, "-B", "-m", "evolver", *self._llm_args(body, env, population),
                         "--out-dir", directory, "--run-id", run_id, "--engine-bin", self.engine,
                         "--generations", str(total), "--seeds-per-gen", str(seeds), "--elite-count", str(elite),
                         "--bench-seeds", str(bench_seeds), "--bench-seed", str(bench_seed), "--hall-size", str(hall_size),
                         "--factions-per-match", str(factions), "--evolution-seed", str(seed), "--init-strategies", *paths]
+                argv.extend(["--population-size", str(population)])
+                for field, values in (("schedule_mode",("round_robin","swiss","sampled")),
+                                      ("strategy_version",("1.0.0","2.0.0"))):
+                    if field in body:
+                        require(body[field] in values, f"{field} 无效")
+                        argv.extend(["--"+field.replace("_","-"),body[field]])
+                if "crossover_rate" in body:
+                    rate = body["crossover_rate"]
+                    require(type(rate) in (int,float) and 0 <= rate <= 1, "交叉率须在 0 至 1")
+                    argv.extend(["--crossover-rate",str(rate)])
+                for field in ("map_elites","enable_ratings"):
+                    require(type(body.get(field,False)) is bool, f"{field} 须为布尔值")
+                    if body.get(field):
+                        argv.append("--"+field.replace("_","-"))
                 if self.env_file:
                     argv.extend(["--env-file", self.env_file])
                 for key, val in rules.items():
@@ -807,7 +834,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/":
             return self._bytes(302, "text/plain", b"", [("Location", "/viewer/")])
         mounts = {
-            "/viewer/": (ROOT / "viewer", {".html", ".css", ".js"}),
+            "/viewer/": (ROOT / "viewer", {".html", ".css", ".js", ".wasm"}),
             "/contracts/": (ROOT / "contracts", {".json", ".jsonl"}),
             "/engine/build/reproducibility/": (ROOT / "engine/build/reproducibility", {".json", ".jsonl"}),
             "/studio-runs/": (self.manager.runs_dir, {".json", ".jsonl", ".md"}),
@@ -820,7 +847,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         parts = tail.split("/") if tail else []
         if any(not public_component(name) for name in parts):
             raise StudioError(404, "路径不存在")
-        if mount == "/viewer/" and parts and parts[0] not in ("src", "index.html") and not (
+        if mount == "/viewer/" and parts and parts[0] not in ("src", "wasm", "index.html") and not (
                 len(parts) == 1 and Path(parts[0]).suffix == ".css"):
             raise StudioError(404, "路径不存在")
         if mount == "/viewer/" and not parts:
@@ -855,11 +882,11 @@ class StudioHandler(BaseHTTPRequestHandler):
         if mount == "/viewer/" and parts == ["index.html"]:
             data = file.read_bytes().replace(b"</head>", b'<meta name="arena-studio" content="1">\n</head>', 1)
             return self._bytes(200, "text/html; charset=utf-8", data, link + [("X-Arena-Studio", "1")])
-        content_type = {".js": "text/javascript", ".md": "text/plain", ".jsonl": "application/x-ndjson"}.get(
+        content_type = {".wasm": "application/wasm", ".js": "text/javascript", ".md": "text/plain", ".jsonl": "application/x-ndjson"}.get(
             file.suffix, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
         with file.open("rb") as stream:
             secrets = self.manager.secrets if mount != "/viewer/" else ()
-            self._headers(200, content_type + "; charset=utf-8", None if secrets else os.fstat(stream.fileno()).st_size, link)
+            self._headers(200, content_type if file.suffix == ".wasm" else content_type + "; charset=utf-8", None if secrets else os.fstat(stream.fileno()).st_size, link)
             if self.command != "HEAD":
                 for chunk in public_chunks(stream, secrets):
                     self.wfile.write(chunk)

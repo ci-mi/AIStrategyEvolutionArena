@@ -134,11 +134,14 @@ export function studioView(loadURL) {
     let caps, current = null, jobs = [], recent = [], autoWatch = null;
     let visible = false, pending = false, timer, version = 0;
     const matchPicker = strategyPicker(matchForm, 6, updateButtons);
-    const evoPicker = strategyPicker(evoForm, 12, count => {
-        evoForm.elements.elite_count.max = String(Math.max(1, count));
+    const evoPicker = strategyPicker(evoForm, 64, count => {
+        evoForm.elements.elite_count.max = String(Math.max(1, count, Number(evoForm.elements.population_size.value)));
         updateButtons();
     });
 
+    evoForm.elements.population_size.oninput=()=>{
+        evoForm.elements.elite_count.max=String(Math.max(evoPicker.selected().length,Number(evoForm.elements.population_size.value)));
+    };
     function notice(message = '') {
         $('studio-notice').textContent = message;
         $('studio-notice').hidden = !message;
@@ -281,6 +284,11 @@ export function studioView(loadURL) {
         const payload = {mutator: fields.mutator.value, strategies: evoPicker.selected(),
             generations: fields.generations.valueAsNumber, seeds_per_generation: fields.seeds_per_generation.valueAsNumber,
             bench_seeds: fields.bench_seeds.valueAsNumber, elite_count: fields.elite_count.valueAsNumber, rules_params: {max_ticks}};
+        if (fields.population_size.value) payload.population_size=fields.population_size.valueAsNumber;
+        for (const key of ['schedule_mode','strategy_version'])
+            if (fields[key].value) payload[key]=fields[key].value;
+        if (fields.crossover_rate.value !== '') payload.crossover_rate = fields.crossover_rate.valueAsNumber;
+        Object.assign(payload,{map_elites:fields.map_elites.checked,enable_ratings:fields.enable_ratings.checked});
         if (payload.mutator !== "random") payload.llm_protocol = fields.llm_protocol.value;
         if (fields.run_id.value) payload.run_id = fields.run_id.value;
         return withSeed(payload, 'evolution_seed', fields.evolution_seed.value);

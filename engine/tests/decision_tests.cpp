@@ -1,5 +1,6 @@
 #include "arena.hpp"
 #include <array>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 
@@ -41,7 +42,7 @@ Rule rule(std::string action) {
     r.id = "match";
     r.priority = 1;
     r.weight = 1;
-    r.action = action;
+    r.action = action_id(action);
     return r;
 }
 
@@ -224,10 +225,113 @@ void attacks() {
     attack.attack_target = "LOWEST_ENERGY_ENEMY";
     check(run(w, attack).target_id == 4, "lowest-energy enemy");
 }
+void v2_rules() {
+    for (auto name : {"NEAREST_ENEMY_DIR","NEAREST_ALLY_DIR","NEAREST_RESOURCE_DIR","NEAREST_SIGNAL_DIR"}) {
+        auto w = board();
+        metric(w,name,-1);
+        for (const auto& [pos,code] : std::array<std::pair<Pos,I>,6>{{
+            {{3,3},0},{{4,2},1},{{5,3},2},{{2,4},3},{{2,3},4},{{3,2},1}}}) {
+            w = board();
+            const std::string_view sensor=name;
+            if (sensor == "NEAREST_SIGNAL_DIR") w.signals={signal(1,2,0,pos,"HELP",3,6)};
+            else if (sensor == "NEAREST_RESOURCE_DIR") w.resources[pos.y*16+pos.x]=5;
+            else if (code != 0) w.units.push_back(unit(2,sensor=="NEAREST_ENEMY_DIR" ? 1 : 0,pos));
+            else continue; // Two live units cannot occupy the same tile.
+            metric(w,name,code);
+        }
+    }
+    auto w=board();
+    w.stats.resize(2);
+    w.regen.resize(w.resources.size());
+    w.units.push_back(unit(2,0,{5,3}));
+    auto follow=rule("FOLLOW");
+    follow.follow_target="NEAREST_ALLY";
+    auto guard=rule("GUARD");
+    guard.guard_target="CURRENT_CELL";
+    guard.next_state=7;
+    guard.next_reg=-100;
+    guard.conditions={{"SELF_STATE","EQ",0}};
+    guard.groups={{{"SELF_REG","EQ",1}},{{"TICK","EQ",4},{"SELF_ENERGY","EQ",50}}};
+    auto pending=run(w,guard);
+    check(pending.next_state==7 && w.units[0].state==0 && w.units[1].state==0,"decision is read only");
+    guard.groups[1][0].value=8;
+    check(!run(w,guard).next_state,"false OR group discarded writes");
+    guard.groups.clear();
+    guard.conditions[0].value=1;
+    check(!run(w,guard).next_reg,"mandatory AND still applies");
+    guard.guard_target="ALLY_SIGNAL";
+    guard.conditions.clear();
+    guard.signal_type="HELP";
+    w.signals={signal(1,2,0,{3,3},"HELP",3,6), signal(2,2,0,{5,3},"RALLY",3,6)};
+    check(run(w,guard).action=="GUARD" && !run(w,guard).formation_move,"same-tile signal anchor");
+    guard.signal_type="RALLY";
+    check(run(w,guard).formation_move,"signal filter changes guard anchor");
+    guard.signal_type="DANGER";
+    check(!run(w,guard).next_state,"infeasible guard cannot write state");
+    guard.signal_type.clear();
+    auto movement=run(w,follow);
+    check(movement.formation_move && movement.dst==Pos{4,3},"follow step");
+    w.units.push_back(unit(3,0,{3,5},12));
+    follow.follow_target="LOWEST_ENERGY_ALLY";
+    check(run(w,follow).dst==Pos{3,4},"follow weakest ally");
+    follow.follow_target="HIGHEST_ENERGY_ALLY";
+    check(run(w,follow).dst==Pos{4,3},"follow strongest ally");
+    w.units.pop_back();
+    w.units[1].pos={4,3};
+    check(!run(w,follow).formation_move && run(w,follow).action=="FOLLOW","adjacent follow holds");
+    guard.conditions.clear();
+    guard.guard_target="NEAREST_RESOURCE";
+    w.resources[3*16+6]=10;
+    check(run(w,guard).formation_move,"guard moves toward ore");
+    w.resources[3*16+3]=1;
+    check(!run(w,guard).formation_move && run(w,guard).target_id==0,"guard current ore");
+    w.units.push_back(unit(3,1,{3,2},20));
+    w.units.push_back(unit(4,1,{2,3},20));
+    auto guard_rank=[&](I id) {
+        return tie_hash(w.config.seed,9,w.tick,(uint64_t{1}<<32) | static_cast<uint64_t>(id));
+    };
+    check(run(w,guard).target_id==(guard_rank(3)>guard_rank(4) ? 3 : 4),"guard tag-9 tie");
+    w.units.pop_back();
+    Json events;
+    auto intents=decide(w);
+    check(intents[0].target_id==3,"guard counterattack");
+    settle(w,intents,&events);
+    check(w.units[0].state==7 && w.units[0].reg==-100 && w.units[0].action=="GUARD","commit registers and label");
+    check(w.stats[0].kills==1 && w.stats[0].attacks_made==1 && events[0]["type"]=="ATTACK","guard combat");
+    metric(w,"SELF_REG",-100);
+    metric(w,"SELF_STATE",7);
+}
+
+void full_load() {
+    Config cfg{};
+    auto& p=cfg.p;
+    p.map_width=p.map_height=128;
+    p.max_units_per_faction=100;
+    p.max_ticks=300;
+    p.upkeep_cost=p.move_cost=0;
+    cfg.factions.resize(6);
+    auto roam=rule("MOVE");
+    roam.move_target="RANDOM_WALK";
+    for (auto& f : cfg.factions) f.rules={roam};
+    auto w=initialize(cfg);
+    w.units.clear();
+    for (I i=0;i<600;++i) w.units.push_back(unit(i+1,i/100,{(i%50)*2,(i/50)*7}));
+    const auto start=std::chrono::steady_clock::now();
+    for (;w.tick<300;++w.tick) {
+        settle(w,decide(w),nullptr);
+        verify(w);
+        check(w.units.size()==600,"600 units required every tick");
+    }
+    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/300;
+    std::cout<<"600 units x 300 ticks, 128x128, mean "<<ms<<" ms/tick\n";
+    check(ms<2,"exceeded 2 ms/tick");
+}
 } // namespace
 
-int main() {
+int main(int argc,char** argv) {
     try {
+        if (argc>1 && std::string_view(argv[1])=="full_load") { full_load(); return 0; }
+        v2_rules();
         sensors();
         hearing();
         choices();

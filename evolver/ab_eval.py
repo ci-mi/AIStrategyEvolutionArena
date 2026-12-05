@@ -58,6 +58,7 @@ def arms_for(args):
                                  mutator="llm", llm_model=model, llm_protocol=protocol))
     if args.include_random:
         arms.append(dict(id="random", label="随机对照", mutator="random"))
+    population = args.population_size if args.population_size is not None else len(args.init_strategies)
     seen = {"ab_report.json", "ab_report.md"}
     for arm in arms:
         if not isinstance(arm, dict) or arm.keys() - ARM_FIELDS:
@@ -76,7 +77,7 @@ def arms_for(args):
         if "llm_slots" in arm:
             slots = arm["llm_slots"]
             if (mode != "hybrid" or not isinstance(slots, list) or not slots or
-                    any(type(s) is not int or not 0 <= s < len(args.init_strategies) for s in slots)):
+                    any(type(s) is not int or not 0 <= s < population for s in slots)):
                 raise ArmError("混合臂需要合法槽位列表")
         if "api_key_env" in arm and not (isinstance(arm["api_key_env"], str) and
                                          re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", arm["api_key_env"])):
@@ -97,10 +98,10 @@ def hybrid_comparison(stats, bench, root):
     rows = [pair for gen_rows in attributed for pair in gen_rows]
     final_rows = attributed[-1] if attributed else []
     result = {}
-    for label, origin in (("llm", "llm"), ("random", "mutated")):
-        sample = [r for eff, r in rows if eff == origin]
+    for label, origins in (("llm", {"llm"}), ("random", {"mutated", "crossover"})):
+        sample = [r for eff, r in rows if eff in origins]
         n = len(sample)
-        best = next((r for eff, r in final_rows if eff == origin), None)
+        best = next((r for eff, r in final_rows if eff in origins), None)
         direct = None
         if bench and best:
             path = best["strategy_path"]

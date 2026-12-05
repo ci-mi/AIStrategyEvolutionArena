@@ -125,3 +125,11 @@ foreach ($mode in 'retry_once','broken_json','always_invalid','duplicate_id','ex
 默认监听回环地址，使用 `--port 0` 可让系统分配端口。可通过 `--engine-bin` 指定可执行文件、`--runs-dir` 指定专用产物目录、`--env-file` 指定本机模型配置。默认单局目录为 `evolver/runs/studio_matches/<任务编号>/`，演化目录为 `evolver/runs/<运行名>/`。已存在的运行名不能覆盖。只将可供控制台读取的产物放入运行目录。显式设置非回环 `--host` 会允许其他设备访问，应仅在可信网络使用。
 
 随机模式可离线运行。LLM 和混合模式使用本机配置的模型地址、模型名和密钥，页面只展示配置状态、模型名和地址主机。请求中携带密钥字段会被拒绝，POST 会检查 Host 和同源来源头。使用本地 Mock 时，将它的回环地址与测试凭据配置在专用环境文件中。运行日志最多保留 200 行，刷新页面或打开控制台可接续查看当前任务。
+
+## 大种群、生态位与 2.0 规则语言
+
+`python -m evolver --population-size 32 --schedule-mode swiss --crossover-rate 0.35 --map-elites --enable-ratings --strategy-version 2.0.0 --workers 4` 从初始模板确定性生成不足的槽位。12 槽及以下沿用旧赛程，超过 12 槽默认采用瑞士轮。普通赛程整代批量执行，瑞士轮在上一轮得分确定后发送下一轮清单。余桌由相邻排名补位，每轮每个正式槽位计分一次。
+
+`--schedule-mode sampled` 使用确定性置换环；`--map-elites`（也可写 `--enable-qd`）逐代保存 8×8 行为网格和对应策略文件的位置与 SHA256，默认启用 0.35 交叉率。显式 `--crossover-rate 0` 关闭交叉。Elo 按谱系槽位跨代累计，每场先冻结全体评分，再汇总两两更新。`elo_ci95` 是按场次 Elo 变动样本方差估计的均值 95% 半宽。默认三槽离线运行保持原有产物格式。
+
+`python -m evolver.migrator old.json --out new.json` 按 SPEC §4.4 迁移独立策略。未指定 `--strategy-version` 时沿用父代版本。

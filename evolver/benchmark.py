@@ -109,6 +109,7 @@ class Benchmark:
             self.cached_matchups += 1
             return self.cache[key], True
         entrants = (champion, *opponents)
+        # Each cache miss evaluates its entire seed panel in one native batch.
         # Snapshot the actual rules evaluated, including a possible baseline mirror match.
         with TemporaryDirectory(prefix=".benchmark-", dir=self.root) as work:
             directory = Path(work)

@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 
 from .benchmark import Benchmark, DEFAULT_BENCHMARK_SEED
 from .diagnostics import diagnose
+from .ratings import Ratings
+from .map_elites import MapElites
+from .migrator import migrate_v1_to_v2
 from .common import BASELINES, read_json, validator, write_json, write_text
 from .reporter import build_report, markdown, rank_key, rule_diff
 from .strategist import MutationContext, RandomMutator, available_id
@@ -35,10 +38,11 @@ def safe_fallback(gate, slot, generation, parent, used):
     return require_valid(child, gate), source, origin
 
 
-def breed(population, report, strategist, seed, next_gen, elite_count, retries, gate):
+def breed(population, report, strategist, seed, next_gen, elite_count, retries, gate, archive_parents=()):
     elite_slots = [row["lineage_slot"] for row in report["standings"][:elite_count]]
     elites = [population[slot] for slot in elite_slots]
     used = {s["id"] for s in elites}
+    elites = list({s["id"]: s for s in [*archive_parents, *elites]}.values())
     children, origins, records = [], [], []
     for slot, parent in enumerate(population):
         errors, previous = [], []
@@ -55,8 +59,8 @@ def breed(population, report, strategist, seed, next_gen, elite_count, retries, 
                 try:
                     proposal = strategist.propose(ctx)
                     origin = proposal.metadata.get("origin", "mutated")
-                    if origin not in ("llm", "mutated"):
-                        raise ValueError(f"unknown proposal origin {origin!r}; allowed=['llm', 'mutated']")
+                    if origin not in ("llm", "mutated", "crossover"):
+                        raise ValueError(f"unknown proposal origin {origin!r}; allowed=['llm', 'mutated', 'crossover']")
                     candidate = require_valid(proposal.candidate, gate)
                     if candidate["generation"] != next_gen:
                         raise ValueError(f"incorrect child generation: expected {next_gen}, got {candidate['generation']!r}")
@@ -109,7 +113,8 @@ def champion(generation, row):
 def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_replays=True,
         preflight=True, strategist=None, mutator_mode: str = "random", llm_model: str | None = None,
         created_at: str | None = None, bench_seeds: int = 0,
-        bench_seed: int = DEFAULT_BENCHMARK_SEED, hall_size: int = 8):
+        bench_seed: int = DEFAULT_BENCHMARK_SEED, hall_size: int = 8,
+        crossover_rate=0.0, map_elites=False, enable_ratings=False, strategy_version=None):
     for name, value, maximum in (("bench_seeds", bench_seeds, 500), ("bench_seed", bench_seed, 2**64-1),
                                  ("hall_size", hall_size, 32)):
         if type(value) is not int or not 0 <= value <= maximum:
@@ -127,8 +132,10 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         created_at = ("1970-01-01T00:00:00Z" if mutator_mode == "random" else
                       datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
     validator("generation_stats", "run_config").validate(config)
-    p = len(initial_paths)
-    if (p != config["population_size"] or config["factions_per_match"] > p or config["elite_count"] > p
+    p = config["population_size"]
+    if strategy_version not in (None, "1.0.0", "2.0.0") or not 0 <= crossover_rate <= 1:
+        raise ValueError("invalid strategy version or crossover rate")
+    if (not 2 <= len(initial_paths) <= p or config["factions_per_match"] > p or config["elite_count"] > p
             or not 0 <= seed < 2**64 or workers < 1):
         raise ValueError("invalid population, factions, elites, workers or uint64 seed")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", run_id):
@@ -142,8 +149,21 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
             population.append(require_valid(path.read_bytes(), gate))
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from exc
-    if len({s["id"] for s in population}) != p:
+    if strategy_version == "2.0.0":
+        population = [migrate_v1_to_v2(s) for s in population]
+    elif strategy_version and any(s["schema_version"] != strategy_version for s in population):
+        raise ValueError("2.0.0 策略无法降级为 1.0.0")
+    if len({s["id"] for s in population}) != len(population):
         raise ValueError("duplicate strategy_id in initial population")
+    initial = list(population)
+    initial_ids = {s["id"] for s in population}
+    for slot in range(len(initial), p):
+        parent = initial[slot % len(initial)]
+        ctx = MutationContext({"rules_params":config["rules_params"]},slot,parent,initial,0,
+                              random.Random(f"{seed}/initial/{slot}"),1,[],frozenset(initial_ids))
+        variant = require_valid(RandomMutator().propose(ctx).candidate, gate)
+        population.append(variant)
+        initial_ids.add(variant["id"])
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
@@ -160,6 +180,8 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
     benchmark = None
     if bench_seeds:
         benchmark = Benchmark(engine, root, config, bench_seed, bench_seeds, hall_size, workers, preflight)
+    ratings = Ratings(p) if enable_ratings or map_elites or p > 12 else None
+    archive = MapElites(root) if map_elites else None
     best_key = None
     for gen in range(config["generations"]):
         dirname = f"gen_{gen:03d}"
@@ -178,11 +200,15 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         matches = evaluate(engine, root, paths, [s["id"] for s in population], seeds,
                            config["factions_per_match"], config["rules_params"], workers,
                            root / replay if replay else None, preflight,
-                           diagnostic_slots if mutator_mode != "random" else None)
+                           diagnostic_slots if mutator_mode != "random" else None, schedule_mode=config.get("schedule_mode"))
         if gen == 0 and replay:
             with (root / replay).open(encoding="utf-8") as fp:
                 stats["engine_version"] = json.loads(fp.readline())["engine_version"]
         report = build_report(gen, population, paths, origins, matches, mutations)
+        if ratings:
+            ratings.annotate(matches, report["standings"])
+        if archive:
+            archive.update(stats, report["standings"], population, gen)
         if mutator_mode != "random":
             report["diagnostics"] = diagnose(matches, population)
         record = dict(generation=gen, seeds=seeds, matches_played=len(matches), representative_replay=replay,
@@ -212,11 +238,12 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         if hasattr(strategist, "on_generation_evaluated"):
             strategist.on_generation_evaluated(gen, dict(report, run_id=run_id), benchmark_record)
         if gen + 1 < config["generations"]:
-            report = dict(report, rules_params=config["rules_params"])
+            report = dict(report, rules_params=config["rules_params"], crossover_rate=crossover_rate)
             if mutator_mode != "random":
                 report["population_rules"] = {s["id"]: s["rules"] for s in population}
             population, origins, mutations = breed(population, report, strategist, seed, gen + 1,
-                                                   config["elite_count"], config["max_retries"], gate)
+                                                   config["elite_count"], config["max_retries"], gate,
+                                                   archive.parents() if archive else ())
             if hasattr(strategist, "on_generation_bred"):
                 strategist.on_generation_bred(gen + 1, mutations)
         if hasattr(strategist, "checkpoint"):

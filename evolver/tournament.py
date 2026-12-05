@@ -16,8 +16,8 @@ MASK = 2**64 - 1
 
 
 def groups(population, factions, round_index=0):
-    if not 2 <= factions <= min(6, population) or population > 12:
-        raise ValueError("expected 2 <= factions <= min(6, population), population <= 12")
+    if not 2 <= factions <= min(6, population) or population > 64:
+        raise ValueError("expected 2 <= factions <= min(6, population), population <= 64")
     if population == factions:
         return [tuple(range(population))]
     # Anchor slot 0 and rotate the other slots once per seed.
@@ -44,6 +44,7 @@ class Match:
     slots: tuple
     summary: dict
     diagnostics: dict | None = None
+    counted: frozenset | None = None
 
 
 def invoke(engine, config, *flags, timeout=120):
@@ -89,52 +90,139 @@ def check_replay(path, summary, expected_ids):
             raise ValueError("replay summary missing or differs from engine summary")
 
 
-def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay, preflight=True, diagnostic_slots=None):
-    schedule = [(seed, slots) for index, seed in enumerate(seeds)
-                for slots in groups(len(paths), factions, index)]
+def shuffled(items, seed):
+    """Fisher-Yates with the engine's SplitMix64 sequence and unbiased bounds."""
+    items = list(items)
+    state = seed
+    for i in range(len(items)-1, 0, -1):
+        bound = i + 1
+        while True:
+            z = state = (state + 0x9E3779B97F4A7C15) & MASK
+            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK
+            value = z ^ (z >> 31)
+            if value >= (1 << 64) % bound:
+                break
+        j = value % bound
+        items[i], items[j] = items[j], items[i]
+    return items
+
+
+def sampled_rounds(size, factions, seeds):
+    ring = shuffled(range(size), seeds[0])
+    tables = (size + factions - 1) // factions
+    common = math.gcd(size, factions)
+    period = math.lcm(size, factions)
+    epoch = -1
+    # A continuous ring balances appearances, including remainder tables.
+    # At each return to the same starting offset, rotate the seat assignment.
+    for r, seed in enumerate(seeds):
+        for table in range(tables):
+            start = (r*tables + table)*factions
+            if start // period != epoch:
+                epoch = start // period
+                # Shuffle within residue classes so partnerships change while
+                # each player still visits every seat once per full cycle.
+                for column in range(common):
+                    ring[column::common] = shuffled(ring[column::common], seed ^ (epoch << 8) ^ column)
+            slots = [ring[(start+j) % size] for j in range(factions)]
+            shift = epoch % factions
+            yield seed, tuple(slots[shift:] + slots[:shift]), None
+
+
+def swiss_round(size, factions, points, scores, plays, seed, r):
+    ordered = sorted(range(size), key=lambda s: (-points[s], -scores[s], s))
+    for start in range(0, size, factions):
+        active = ordered[start:start+factions]
+        slots = list(active)
+        if len(slots) < factions:
+            neighbours = sorted(reversed(ordered[:start]), key=lambda s: plays[s])
+            slots.extend(neighbours[:factions-len(slots)])
+        yield seed, tuple(shuffled(slots, seed ^ r ^ start)), frozenset(active)
+
+
+def run_batch(engine, manifest, workers, count):
+    try:
+        proc = subprocess.run([engine, "--batch", manifest, "--jobs", str(workers)], capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=max(120, 2*count))
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ValueError(f"batch engine: {exc}") from exc
+    if proc.returncode:
+        raise ValueError(f"batch engine exit {proc.returncode}: {proc.stderr.strip()}")
+    lines = proc.stdout.splitlines()
+    if len(lines) != count:
+        raise ValueError(f"batch returned {len(lines)} summaries for {count} matches")
+    return lines
+
+
+def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay, preflight=True,
+             diagnostic_slots=None, schedule_mode=None):
+    size = len(paths)
+    mode = schedule_mode or ("swiss" if size > 12 else "round_robin")
+    if mode not in {"swiss","round_robin","sampled"} or not 2 <= factions <= min(6,size) or size > 64:
+        raise ValueError("invalid schedule mode, factions or population")
     with TemporaryDirectory(prefix=".matches-", dir=root) as work:
         scratch = Path(work)
+        entries = [{"strategy_path": str((root / path).resolve()), "color_hint": PALETTE[s % len(PALETTE)]}
+                   for s, path in enumerate(paths)]
+        matches, schedule, validated = [], [], set()
+        recording = scratch / "match.jsonl"
 
         def match_config(index, seed, slots):
             config = scratch / f"match_{index}_seed_{seed}.json"
-            write_json(config, {"schema_version": "1.0.0", "seed": seed, "rules_params": params,
-                                "factions": [{"strategy_path": str((root / paths[s]).resolve()),
-                                              "color_hint": PALETTE[s % len(PALETTE)]} for s in slots]})
+            write_json(config, dict(schema_version="1.0.0", seed=seed, rules_params=params,
+                                    factions=[entries[s] for s in slots]))
             return config
 
-        if preflight:
-            validated = set()
-            for index, (seed, slots) in enumerate(schedule):
-                if slots not in validated:
-                    config = match_config(index, seed, slots)
-                    try:
-                        invoke(engine, config, "--validate-only")
-                    except ValueError as exc:
-                        raise ValueError(f"preflight match {index}, seed {seed}, slots {slots}: {exc}") from exc
-                    validated.add(slots)
+        def play_round(jobs):
+            jobs = list(jobs)
+            for offset in range(0,len(jobs),10000):
+                part = jobs[offset:offset+10000]
+                rows = []
+                for seed, slots, _ in part:
+                    index = len(schedule)
+                    schedule.append((seed,slots))
+                    # Preserve the explicit small-population preflight diagnostic.
+                    # At scale the batch CLI validates the whole manifest before any worker starts.
+                    if preflight and size <= 12 and slots not in validated:
+                        try:
+                            invoke(engine, match_config(index,seed,slots), "--validate-only")
+                        except ValueError as exc:
+                            raise ValueError(f"preflight match {index}, seed {seed}, slots {slots}: {exc}") from exc
+                        validated.add(slots)
+                    row = dict(seed=seed,factions=[entries[s] for s in slots])
+                    if replay is not None and index == 0:
+                        row["replay_out"] = str(recording)
+                    rows.append(row)
+                manifest = scratch / "batch.json"
+                write_json(manifest,dict(schema_version="1.0.0",rules_params=params,matches=rows))
+                raw = run_batch(engine,manifest,workers,len(part))
+                def parse(item):
+                    line, (seed, slots, counted) = item
+                    return Match(slots, parse_summary(line,seed,[ids[s] for s in slots]), counted=counted)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    matches.extend(pool.map(parse,zip(raw,part)))
 
-        def play(index_job):
-            index, (seed, slots) = index_job
-            config = match_config(index, seed, slots)
-            try:
-                if replay is not None and index == 0:
-                    recording, summary_file = scratch / "match.jsonl", scratch / "summary.json"
-                    invoke(engine, config, "--replay-out", recording, "--summary-out", summary_file)
-                    raw = summary_file.read_text(encoding="utf-8")
-                else:
-                    raw = invoke(engine, config, "--no-replay")
-                expected_ids = [ids[s] for s in slots]
-                summary = parse_summary(raw, seed, expected_ids)
-                if replay is not None and index == 0:
-                    check_replay(recording, summary, expected_ids)
-                    replay.parent.mkdir(exist_ok=True)
-                    recording.replace(replay)
-                return Match(slots, summary)
-            except (ValueError, OSError) as exc:
-                raise ValueError(f"match {index}, seed {seed}, slots {slots}: {exc}") from exc
-
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            matches = list(pool.map(play, enumerate(schedule)))
+        if mode == "swiss":
+            points, scores, plays = [0]*size, [0]*size, [0]*size
+            for r, seed in enumerate(seeds):
+                start = len(matches)
+                play_round(swiss_round(size,factions,points,scores,plays,seed,r))
+                for game in matches[start:]:
+                    for row in game.summary["rankings"]:
+                        slot = game.slots[row["faction_index"]]
+                        plays[slot] += 1
+                        if slot in game.counted:
+                            points[slot] += factions - row["rank"]
+                            scores[slot] += row["score"]
+        elif mode == "sampled":
+            play_round(sampled_rounds(size,factions,seeds))
+        else:
+            play_round((seed,slots,None) for r,seed in enumerate(seeds) for slots in groups(size,factions,r))
+        if replay is not None:
+            check_replay(recording,matches[0].summary,[ids[s] for s in matches[0].slots])
+            replay.parent.mkdir(exist_ok=True)
+            recording.replace(replay)
         if replay is not None and diagnostic_slots is not None:
             first = matches[0]
             first.diagnostics = replay_diagnostics(replay, first.summary["total_ticks"])
@@ -150,4 +238,3 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
                 if not missing:
                     break
         return matches
-

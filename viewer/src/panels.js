@@ -8,7 +8,7 @@ const metrics = [
   ['kills', '击杀', '累计击杀'], ['deaths', '死亡', '累计死亡'],
   ['births', '繁殖', '累计繁殖'], ['broadcasts', '广播', '累计广播'],
 ];
-const actions = { IDLE: '待机', HARVEST: '采集', MOVE: '移动', ATTACK: '攻击', REPRODUCE: '繁殖', BROADCAST: '广播' };
+const actions = { IDLE: '待机', HARVEST: '采集', MOVE: '移动', ATTACK: '攻击', REPRODUCE: '繁殖', BROADCAST: '广播', FOLLOW: '跟随', GUARD: '守卫' };
 const specialRules = new Map([
   ['__newborn__', '本 Tick 新生，下 Tick 起参与决策'],
   ['__fallback_idle__', '无满足条件的可行规则，回退待机'],
@@ -131,7 +131,7 @@ function inspectorField(grid, label) {
 
 function makeInspector(host) {
   let currentId;
-  let identity, status, live, position, energy, fill, resource, action, rule, note;
+  let identity, status, live, position, energy, fill, resource, action, rule, note, registers;
   const empty = el('div', 'vp-empty-inspector');
   const reticle = icon('M8 1v3m0 8v3M1 8h3m8 0h3M13 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0z');
   empty.append(reticle, el('span', '', '点击战场单位或事件中的编号查看详情'));
@@ -161,6 +161,7 @@ function makeInspector(host) {
       energy = inspectorField(grid, '能量');
       resource = inspectorField(grid, '格内资源');
       action = inspectorField(grid, '本 Tick 动作');
+      registers = inspectorField(grid,'状态 / 寄存器');
       const track = el('div', 'vp-energy-track');
       fill = el('i');
       track.append(fill);
@@ -193,6 +194,8 @@ function makeInspector(host) {
     setText(resource, tile ? tile[2] : 0);
     setText(action, actions[unit.action]);
     action.title = unit.action;
+    registers.parentElement.hidden = unit.state===undefined && unit.reg===undefined;
+    setText(registers,(unit.state??0)+' / '+(unit.reg??0));
     setText(rule, unit.matched_rule_id);
     const description = specialRules.get(unit.matched_rule_id);
     note.hidden = !description;

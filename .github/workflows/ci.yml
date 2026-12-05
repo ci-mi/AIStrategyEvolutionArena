@@ -43,5 +43,22 @@ jobs:
       - name: Test the Python evolver
         run: python -B -m pytest evolver/tests
 
+      - name: Build the pinned WebAssembly engine
+        run: powershell -ExecutionPolicy Bypass -File tools/setup_emsdk.ps1 -BuildWasm
+
+      - name: Check viewer syntax
+        run: |
+          Get-ChildItem viewer/src/*.js,viewer/tests/*.mjs | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Syntax check failed for $($_.Name)" }
+          }
+
       - name: Test the viewer
-        run: node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs
+        run: node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs viewer/tests/wasm.test.mjs viewer/tests/share_gif.test.mjs
+
+      - name: Run the full browser acceptance suite
+        run: |
+          $env:VIEWER_PYTHON = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          node viewer/tests/benchmark.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Long replay generation failed" }
+          node viewer/tests/browser.mjs --long

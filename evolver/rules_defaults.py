@@ -27,6 +27,12 @@ def validate_rules_semantics(params: dict) -> list[str]:
 
 def metric_range(metric: str, params: dict | None = None) -> tuple[int, int]:
     p = resolved_rules_params(params)
+    if metric == "SELF_STATE":
+        return 0, 7
+    if metric == "SELF_REG":
+        return -100, 1000
+    if metric.endswith("_DIR"):
+        return -1, 4
     if metric == "TICK":
         return 0, max(1, p["max_ticks"] - 1)
     if "ENERGY" in metric:

@@ -32,7 +32,7 @@ def candidate_id(ctx):
 
 def assemble(ctx, obj):
     parent = ctx.parent
-    obj.update(schema_version="1.0.0", id=candidate_id(ctx), generation=ctx.next_generation)
+    obj.update(schema_version=parent["schema_version"], id=candidate_id(ctx), generation=ctx.next_generation)
     if obj.get("name", "") == "":
         obj["name"] = parent["name"]
     if "tags" in parent:
@@ -99,6 +99,8 @@ def apply_patch(ctx, raw):
             rules.append(rule)
         elif op in ("remove", "modify"):
             fields = {"priority", "weight", "conditions", "action"} if op == "modify" else set()
+            if op == "modify" and ctx.parent["schema_version"] == "2.0.0":
+                fields.update(("condition_groups", "set_state", "set_reg"))
             check_keys(operation, {"op", "rule_id"} | fields)
             rid = operation.get("rule_id")
             if rid not in ids:
