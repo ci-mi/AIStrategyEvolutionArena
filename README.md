@@ -11,6 +11,8 @@
 
 ## 浏览器静态版
 
+在线工坊可直接选择冠军策略、试战并分享对局。[打开策略竞技场](https://ci-mi.github.io/AIStrategyEvolutionArena/viewer/)
+
 策略工坊支持 WASM 试战、四套预设、分享链接与 `.arena.json` 重算。运行 `node viewer/tests/browser.mjs --pages` 可在临时目录独立验收发布包。Pages 使用 GitHub Actions 作为发布来源。[发布工作流](.github/workflows/pages.yml)
 
 ## Windows 快速开始

@@ -1,4 +1,4 @@
-# T14 本机验收记录
+# T14 验收记录
 
 2026-12-05，Windows x64，T13 收口基线 `9b26ab6`。[T13 远端收口运行](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47517568024)
 
@@ -59,4 +59,5 @@ node viewer/tests/browser.mjs --pages
 
 - 每个运行目录由一个 Studio 进程管理。多个浏览器通过该服务共享榜单。旧榜缺少策略版本时标记为 `unknown`，缺少时间时使用首次导入时间。
 - 纯回放 JSONL 只保存可视化所需的状态。回流工坊使用试战、分享链、对战包或新 Studio 单局保存的阵营基因。仅存 JSONL 的历史对局可继续观战。
-- 托管 Pages 的部署结果和线上地址需要由实际工作流验证。
+- 2026-12-05，功能提交 `0e622fd` 的 Windows CI 和 Pages 工作流均通过。Pages 构建任务重新校验契约，在独立子路径完成无头浏览器自检后上传产物，部署任务成功。[Windows CI](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47519460992)、[Pages 发布](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47519460955)
+- 已从公网逐项读取根跳转页、静态 Viewer、应用脚本、WASM 和两份精选策略，六项均返回 HTTP 200。WASM 的 MIME 为 `application/wasm`，下载内容的 SHA256 与仓库分发文件一致。两份冠军的规则数组分别与 T13 来源文件的 13 条、10 条规则逐项相同。[在线竞技场](https://ci-mi.github.io/AIStrategyEvolutionArena/viewer/)
