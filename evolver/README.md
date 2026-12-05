@@ -141,3 +141,7 @@ foreach ($mode in 'retry_once','broken_json','always_invalid','duplicate_id','ex
 `--arms-json` 中每臂可覆盖 `population_size`、`seeds_per_gen`、`schedule_mode`、`strategy_version`、`map_elites`、`crossover_rate`。离线 `--fixed-budget` 对每代冠军重新执行冻结基准，关闭名人堂，逐臂核对训练、基准和留出实际场次。LLM 模式沿用原有逐代在线基准反馈。`--baseline-arm ID` 指定配对参照，默认首臂。
 
 `ab_report.json` 和 `ab_report.md` 以演化种子为配对单位，记录主基准与留出独胜率、跨种子样本标准差和平均分。每个配对差重采样时等权，固定随机种子 0，按线性插值得到 2.5% 与 97.5% 分位数。双侧精确符号检验剔除平局；全平局时 p=1。只有 p<0.05 且区间同向排除零才判显著。单个种子的样本标准差为空。JSON 保留各臂实际场数、冠军路径和计数。运行配方与实测数据见 [T13 验收记录](../docs/T13_ACCEPTANCE.md)。
+
+## Studio 持久化天梯
+
+同一个 Studio 服务下的浏览器共享 `--runs-dir/_ladder/` 内的守关池和最近 500 条战绩。使用 `GET /api/ladder` 获取两份列表。将运行策略的 `path`、可选的 `label` 和 `note` POST 至 `/api/ladder/bosses` 即可注册守关策略。对 `map_elites.json` 另传 `cell: [bin_x, bin_y]`。使用空请求体 DELETE 自定义 Boss。向 `/api/ladder/entries` POST 单条战绩，JSON 限额为 16 KiB。单局运行目录中的 `match.arena.json` 保存本局冻结策略、规则及十进制种子。

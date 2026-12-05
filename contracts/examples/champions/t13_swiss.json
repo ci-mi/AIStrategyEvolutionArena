@@ -1,0 +1,231 @@
+{
+  "schema_version": "2.0.0",
+  "id": "t13_swiss",
+  "name": "瑞士轮冠军",
+  "generation": 1,
+  "parent_ids": [
+    "s31_g00",
+    "s21_g00"
+  ],
+  "rationale": "T13 swiss-v2，演化种子 2027，原策略 s31_g01，独立留出集独胜 51/96。",
+  "tags": [
+    "t13",
+    "swiss"
+  ],
+  "rules": [
+    {
+      "id": "attack_adjacent_weakest",
+      "priority": 95,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "ATTACK",
+        "attack_target": "LOWEST_ENERGY_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "emergency_harvest",
+      "priority": 85,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 45
+          },
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 5
+          }
+        ]
+      ]
+    },
+    {
+      "id": "reproduce_on_surplus",
+      "priority": 80,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "REPRODUCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 110
+          },
+          {
+            "metric": "ADJACENT_FREE_CELLS",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "rally_on_spotted_enemy",
+      "priority": 72,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "BROADCAST",
+        "signal_type": "RALLY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "VISIBLE_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 2
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 55
+          },
+          {
+            "metric": "HEARD_ALLY_SIGNAL_RALLY",
+            "op": "EQ",
+            "value": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "chase_weakest_enemy",
+      "priority": 70,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_WEAKEST_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "VISIBLE_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 40
+          }
+        ]
+      ]
+    },
+    {
+      "id": "raid_enemy_ore_signal",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ENEMY_SIGNAL",
+        "signal_type": "RICH_ORE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "HEARD_ENEMY_SIGNAL_RICH_ORE",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 50
+          }
+        ]
+      ]
+    },
+    {
+      "id": "harvest_current_tile",
+      "priority": 70,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 140
+          }
+        ]
+      ]
+    },
+    {
+      "id": "move_to_richest_visible",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_RICHEST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "MAX_VISIBLE_RESOURCE",
+            "op": "GTE",
+            "value": 15
+          }
+        ]
+      ]
+    },
+    {
+      "id": "move_to_any_resource",
+      "priority": 40,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_NEAREST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "NEAREST_RESOURCE_DIST",
+            "op": "LT",
+            "value": 999
+          }
+        ]
+      ]
+    },
+    {
+      "id": "explore_random",
+      "priority": 10,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "RANDOM_WALK"
+      }
+    }
+  ]
+}

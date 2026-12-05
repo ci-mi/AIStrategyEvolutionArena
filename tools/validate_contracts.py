@@ -418,7 +418,11 @@ def main() -> int:
         EXAMPLES_DIR / "raider_aggro.json",
         EXAMPLES_DIR / "nomad_scout.json",
         EXAMPLES_DIR / "v2" / "sentinel_fsm.json",
+        *sorted((EXAMPLES_DIR / "champions").glob("*.json")),
     ]
+    for champion in ("t13_swiss", "t13_llm"):
+        if EXAMPLES_DIR / "champions" / f"{champion}.json" not in strategy_examples:
+            all_errors.append(f"Missing curated champion: {champion}")
     for sfile in strategy_examples:
         data = load_json(sfile)
         errs = validate_object(validators["strategy"], data, str(sfile.relative_to(ROOT)))

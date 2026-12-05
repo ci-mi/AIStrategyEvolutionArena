@@ -1,3 +1,4 @@
+import {request,studioOnline} from './studio_view.js';
 import {optionalArtifacts} from './optional_artifacts.js';
 import {buildEvolutionReport, downloadFile} from './report_export.js';
 import {parseMapElites, lineageSeries, formatMetric, metricNames, parseBenchmark, parseLLMUsage, parseLineageMemory} from './stats_parser.js';
@@ -13,6 +14,21 @@ const diffKinds = [['added', '新增'], ['removed', '删除'], ['modified', '修
 const percent = value => (value * 100).toFixed(1) + '%';
 const shortOrigins = {initial:'初始', crossover:'交叉', elite:'精英', llm:'LLM', mutated:'变异', fallback_parent:'回退', fallback_baseline:'回退'};
 
+function registerBoss(button,source,file,cell) {
+    button.hidden=true;
+    if(!source || !studioOnline()) return;
+    const url=new URL(artifactURL(file,source));
+    if(url.origin!==location.origin || !url.pathname.startsWith('/studio-runs/')) return;
+    button.hidden=false;
+    button.onclick=async()=>{
+        button.disabled=true;
+        try {await request('ladder/bosses',JSON.stringify({path:decodeURIComponent(url.pathname.slice(1)),cell}));
+            button.textContent='已加入天梯守关池';
+        } catch(e) {button.textContent=e.message;}
+        finally {button.disabled=false;}
+    };
+    button.textContent='加入天梯守关池';
+}
 function element(tag, text, cls) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -572,6 +588,7 @@ export function evolutionView({watch, status, openStats}) {
         excludeCurrent();
         const row = record.standings.find(entry => entry.lineage_slot === slot);
         const mutation = record.mutations.find(item => item.lineage_slot === slot);
+        registerBoss($('register-boss'),source,row.strategy_path);
         const parents = mutation?.parent_ids.join(', ') || row.parent_ids.join(', ') || '初始种群';
         $('ancestry').replaceChildren(createFactionBadge(slot), element('span', parents + ' → ' + row.strategy_id),
             element('span', origins[row.origin], 'origin origin-' + row.origin));
@@ -633,7 +650,11 @@ export function evolutionView({watch, status, openStats}) {
             }
             b.disabled=!c;b.title='('+x+', '+y+')'+(c?' '+c.strategy_name:' 空');
             if(c) b.onclick=()=>{$('qd-elite').textContent=c.strategy_name+' / '+c.strategy_id+' / Gen '+c.generation+
-                ' / 槽 '+c.lineage_slot+' / 适应度 '+c.fitness+' / 胜率 '+percent(c.win_rate)+(c.elo===undefined?'':' / Elo '+c.elo);};
+                ' / 槽 '+c.lineage_slot+' / 适应度 '+c.fitness+' / 胜率 '+percent(c.win_rate)+(c.elo===undefined?'':' / Elo '+c.elo);
+                const button=element('button','加入天梯守关池');
+                registerBoss(button,source,'map_elites.json',[x,y]);
+                if(!button.hidden) $('qd-elite').append(' ',button);
+            };
             grid.append(b);
         }
         const trends=$('qd-trends');trends.replaceChildren();

@@ -103,7 +103,8 @@ def test_static_and_capabilities(studio, tmp_path):
         caps = client.json("/api/capabilities")
         assert caps["engine_available"] and caps["active_job_id"] is None
         assert caps["llm"] == dict(configured=False, model=None, base_url_host=None)
-        assert {s["path"] for s in caps["strategies"]} == set(BASE) | {"contracts/examples/v2/sentinel_fsm.json"}
+        assert {s["path"] for s in caps["strategies"]} == set(BASE) | {"contracts/examples/v2/sentinel_fsm.json",
+            "contracts/examples/champions/t13_swiss.json", "contracts/examples/champions/t13_llm.json"}
         assert b'miner_coop.json' in client.request("/contracts/examples/")[1]
         for url in ("/.env", "/.git/HEAD", "/.venv/", "/viewer/../.env",
                     "/contracts/%2e%2e/.git/config", "/studio-runs/.env", "/viewer/build/"):
@@ -270,3 +271,69 @@ def test_repeat_match_hashes(studio):
         first, second = digests(client), digests(client)
         assert first == second
         print("Studio uint64-max 10 ticks replay/summary SHA256", *first)
+
+
+def ladder_entry(i=0):
+    return dict(name=f"选手 {i}", version="2.0.0", elo=150000, wins=3, games=6,
+                win_rate=.5, ci95=[.18, .82], opponents=2, timestamp="2026-12-05T10:00:00Z")
+
+
+def test_ladder_persistence_and_private_mount(studio, tmp_path):
+    folder = tmp_path / "runs/demo/gen_000/strategies"
+    folder.mkdir(parents=True)
+    target = folder / "slot_00.json"
+    target.write_bytes((ROOT / BASE[0]).read_bytes())
+    with studio() as client:
+        assert client.json("/api/ladder") == {"bosses": [], "entries": []}
+        boss = client.json("/api/ladder/bosses", {"path": "studio-runs/demo/gen_000/strategies/slot_00.json",
+                                                "label": "冠军", "note": "留出集"}, status=201)
+        assert boss["strategy"]["id"] == "miner_coop_v1"
+        assert b"_ladder" not in client.request("/studio-runs/")[1]
+        client.request("/studio-runs/_ladder/bosses.json", status=404)
+        private = tmp_path / "runs/_ladder/strategies"
+        private.mkdir()
+        (private/"copy.json").write_bytes(target.read_bytes())
+        assert all("_ladder" not in s["path"] for s in client.json("/api/capabilities")["strategies"])
+        assert all(r["run_id"] != "_ladder" for r in client.json("/api/jobs")["recent_runs"])
+        client.json("/api/ladder/entries", ladder_entry(), status=201)
+    with studio() as client:
+        data = client.json("/api/ladder")
+        assert data == {"bosses": [boss], "entries": [ladder_entry()]}
+        url = "/api/ladder/bosses/" + boss["id"]
+        client.request(url, method="DELETE", headers={"Origin": "http://example.invalid"}, status=403)
+        client.request(url, {"extra": True}, method="DELETE", status=400)
+        assert len(client.json("/api/ladder")["bosses"]) == 1
+        client.request(url, method="DELETE")
+        client.request("/api/ladder/bosses/miner_coop_v1", method="DELETE", status=404)
+        assert client.json("/api/ladder")["bosses"] == []
+
+
+def test_ladder_admission(studio, tmp_path):
+    with studio() as client:
+        for ref in ("studio-runs/../strategies/file.json", BASE[0], "studio-runs/_ladder/strategies/file.json"):
+            client.request("/api/ladder/bosses", {"path": ref}, status=400)
+        folder = tmp_path/"runs/demo/strategies"
+        folder.mkdir(parents=True)
+        (folder/"broken.json").write_text("{}")
+        client.request("/api/ladder/bosses", {"path": "studio-runs/demo/strategies/broken.json"}, status=400)
+        for extra in ({"other": 1}, {"name": SECRET}, {"wins": 7}, {"version": []}, {"ci95": [-1, 1]}):
+            client.request("/api/ladder/entries", {**ladder_entry(), **extra}, status=400)
+        client.request("/api/ladder/entries", {**ladder_entry(), "name": "x"*16384}, status=413)
+        client.request("/api/ladder/entries", ladder_entry(), headers={"Origin": "http://example.invalid"}, status=403)
+        assert client.json("/api/ladder") == {"bosses": [], "entries": []}
+
+
+def test_ladder_concurrent_writers_and_retention(studio, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    with studio() as client:
+        client.json("/api/ladder")
+        file = tmp_path/"runs/_ladder/leaderboard.json"
+        file.write_text(json.dumps([ladder_entry(i) for i in range(490)]), encoding="utf-8")
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(lambda i: client.json("/api/ladder/entries", ladder_entry(i), status=201), range(490, 510)))
+        client.json("/api/ladder/entries", ladder_entry(509), status=201)
+        rows = client.json("/api/ladder")["entries"]
+        assert len(rows) == 500
+        assert {v["name"] for v in rows} == {ladder_entry(i)["name"] for i in range(10, 510)}
+        assert rows == json.loads(file.read_bytes())
+        assert not list(file.parent.glob("*.tmp"))

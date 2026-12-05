@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {gzipSync} from 'node:zlib';
-import {encodeMatch,decodeMatch,encodeGif} from '../src/share_gif.js';
+import {readFile} from 'node:fs/promises';
+import {gzipSync,gunzipSync} from 'node:zlib';
+import {encodeMatch,decodeMatch,encodeGif,DEFAULT_RULES_PARAMS,arenaPackage,readArenaPackage} from '../src/share_gif.js';
 import {geneJSON,parseGeneDocument,matchArgs} from '../src/wasm_client.js';
 import {updateElo} from '../src/ladder_view.js';
 
@@ -14,6 +15,38 @@ test('分享载荷保留中文、基因顺序和 uint64，拦截解压超限',as
     await assert.rejects(encodeMatch({...match,seed:42}));
     assert.equal((await decodeMatch(await encodeMatch({...match,seed:'0'.repeat(25)+'42'}))).seed,'42');
 });
+
+test('两份基线各扩至 15 条规则，v2 的完整分享链接缩减至少 30%',async()=>{
+    const factions=await Promise.all(['miner_coop','raider_aggro'].map(async name=>{
+        const g=JSON.parse(await readFile(new URL('../../contracts/examples/'+name+'.json',import.meta.url),'utf8'));
+        const base=g.rules.slice();
+        while(g.rules.length<15) {
+            const rule=structuredClone(base[g.rules.length%base.length]);
+            rule.id+='_reserve';rule.priority=Math.max(0,rule.priority-1);
+            g.rules.push(rule);
+        }
+        return g;
+    }));
+    const prefix='https://ci-mi.github.io/AIStrategyEvolutionArena/viewer/#match=';
+    for(const rules_params of [{},{map_width:32,map_height:32},{...DEFAULT_RULES_PARAMS,signal_radius:20}]) {
+        const match={seed:'18446744073709551615',rules_params,factions};
+        const legacy=gzipSync(JSON.stringify(match)).toString('base64url'), packed=await encodeMatch(match);
+        assert.deepEqual(await decodeMatch(legacy),match);
+        await assert.rejects(decodeMatch(gzipSync(JSON.stringify({...match,spec:'1.9.0'})).toString('base64url')),/停止自动重算/);
+        assert.deepEqual(await decodeMatch(packed),match);
+        assert.equal(await encodeMatch(await decodeMatch(packed)),packed);
+        const v1=prefix.length+legacy.length,v2=prefix.length+packed.length;
+        console.log('15 rules per faction: '+v1+' -> '+v2+' chars, '+((1-v2/v1)*100).toFixed(2)+'%');
+        assert(v2<=.70*v1);
+        const wire=JSON.parse(gunzipSync(Buffer.from(packed,'base64url')));
+        assert.equal(wire.v,2);assert.equal(wire.spec,'2.0.0');
+        wire.spec='3.0.0';
+        await assert.rejects(decodeMatch(gzipSync(JSON.stringify(wire)).toString('base64url')),/3\.0\.0.*2\.0\.0.*停止自动重算/);
+        assert.deepEqual(readArenaPackage(arenaPackage(match)),match);
+        assert.throws(()=>readArenaPackage(arenaPackage(match).replace('2.0.0','3.0.0')),/规范不一致/);
+    }
+});
+
 test('同时更新整数百分位 Elo，平局保持原分',()=>{
     assert.deepEqual(updateElo([150000,150000],[1,2]),[151600,148400]);
     assert.deepEqual(updateElo([150000,150000,150000],[1,1,1]),[150000,150000,150000]);

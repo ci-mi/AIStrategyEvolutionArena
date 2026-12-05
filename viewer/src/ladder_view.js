@@ -1,4 +1,5 @@
 import {callArena, matchArgs, geneJSON, parseGeneDocument} from './wasm_client.js';
+import {request,studioOnline} from './studio_view.js';
 import {download} from './share_gif.js';
 
 const $ = id => document.getElementById(id);
@@ -40,13 +41,50 @@ function row(parent,values) {
     for(const v of values) tr.insertCell().textContent=v;
 }
 export function initLadder(pool,current,message) {
-    let controller, history=[];
+    const online=studioOnline();
+    let controller, history=[], bosses=[];
+    $('ladder-source').textContent=online?'本地工作台持久库':'此浏览器本地存储';
+    $('merge-ladder').hidden=!online;
+    $('ladder-clear').hidden=online;
     try { history=validateRows(JSON.parse(localStorage.getItem(key)||'[]')); } catch {}
+    const localRows=()=>validateRows(JSON.parse(localStorage.getItem(key)||'[]'));
+    if(online) history=[];
     function paint() {
+        $('ladder-pool').textContent=[...pool.map(g=>g.name),...bosses.map(b=>b.label)].join(' / ');
+        $('ladder-bosses').replaceChildren(...bosses.map(b=>{
+            const button=document.createElement('button');
+            button.textContent='移除 '+b.label;button.title=b.note;
+            button.onclick=async()=>{try {await request('ladder/bosses/'+b.id,undefined,'DELETE');await refresh();}
+                catch(e){message(e.message);}};
+            return button;
+        }));
         $('ladder-board').replaceChildren();
         for(const r of [...history].sort((a,b)=>b.elo-a.elo))
             row($('ladder-board'),[r.name,(r.elo/100).toFixed(2),r.wins+'/'+r.games,pct(r.wins/r.games),wilson(r.wins,r.games).map(pct).join(' – ')]);
     }
+    async function refresh() {
+        if(!online) return;
+        const data=await request('ladder');
+        bosses=data.bosses;history=validateRows(data.entries);paint();
+    }
+    function completeEntry(r,time) {
+        // Historical rows recorded games but omitted the strategy version and completion time.
+        let count=r.opponents??null;
+        if(count===null) for(let n=1;n<=Math.min(500,r.games);n++) {
+            if(3*(n+Math.ceil(n/5))===r.games) {count=n;break;}
+        }
+        return {name:r.name,version:r.version??'unknown',elo:r.elo,wins:r.wins,games:r.games,
+            win_rate:r.wins/r.games,ci95:wilson(r.wins,r.games),opponents:count,timestamp:r.timestamp??time};
+    }
+    async function upload(rows) {
+        for(const entry of rows) await request('ladder/entries',JSON.stringify(entry));
+        await refresh();
+    }
+    $('merge-ladder').onclick=async()=>{try {
+        const time=new Date().toISOString(), rows=localRows().map(r=>completeEntry(r,time));
+        localStorage.setItem(key,JSON.stringify(rows));
+        await upload(rows);message('已合并 '+rows.length+' 条浏览器记录');
+    } catch(e) {message(e.message);}};
     const save=()=>{localStorage.setItem(key,JSON.stringify(history));paint();};
     paint();
     async function importPool(files) {
@@ -70,20 +108,23 @@ export function initLadder(pool,current,message) {
         })));
         for(const {raw} of genes) await callArena('validate',[raw]);
         for(const {doc} of genes) if(!pool.some(g=>geneJSON(g)===geneJSON(doc))) pool.push(doc);
-        $('ladder-pool').textContent=pool.map(g=>g.name).join(' / ');
+        paint();
     }
-    $('ladder-pool').textContent=pool.map(g=>g.name).join(' / ');
+    paint();
     for(const id of ['ladder-files','ladder-dir']) $(id).onchange=()=>importPool($(id).files).catch(e=>message(e.message));
-    $('ladder-pane').ondrop=e=>{e.preventDefault();e.stopPropagation();importPool(e.dataTransfer.files).catch(err=>message(err.message));};
+    $('ladder-pane').ondrop=e=>{if([...e.dataTransfer.files].some(f=>f.name.toLowerCase().endsWith('.arena.json'))) return;
+        e.preventDefault();e.stopPropagation();importPool(e.dataTransfer.files).catch(err=>message(err.message));};
     $('ladder-pane').ondragover=e=>e.preventDefault();
-    $('ladder-import').onchange=async()=>{try{history=validateRows(JSON.parse(await $('ladder-import').files[0].text()));save();}catch(e){message(e.message);}};
+    $('ladder-import').onchange=async()=>{try{const rows=validateRows(JSON.parse(await $('ladder-import').files[0].text()));
+        if(online) await upload(rows.map(r=>completeEntry(r,new Date().toISOString())));else {history=rows;save();}}catch(e){message(e.message);}};
     $('ladder-export').onclick=()=>download(new Blob([JSON.stringify(history,null,2)],{type:'application/json'}),'ladder.json');
     $('ladder-clear').onclick=()=>{history=[];save();};
     $('ladder-stop').onclick=()=>controller?.abort();
     $('ladder-run').onclick=async()=>{
         controller=new AbortController();$('ladder-run').disabled=true;
         try {
-            const genes=[await current(controller.signal),...pool], scores=genes.map(()=>150000), details=$('ladder-results');
+            await refresh();
+            const genes=[await current(controller.signal),...pool,...bosses.map(b=>b.strategy)], scores=genes.map(()=>150000), details=$('ladder-results');
             let games=0,wins=0;
             details.replaceChildren();
             async function series(slots,seeds,label) {
@@ -102,7 +143,10 @@ export function initLadder(pool,current,message) {
             }
             for(let i=1;i<genes.length;i++) await series([0,i],['11','23','47'],genes[i].name);
             for(let i=1;i<genes.length;i+=5) await series([0,...genes.slice(i,i+5).map((_,j)=>i+j)],['101','211','307'],'混战 '+i);
-            history.push({name:genes[0].name,elo:scores[0],wins,games});save();
+            const entry=completeEntry({name:genes[0].name,version:genes[0].schema_version,elo:scores[0],wins,games,
+                opponents:genes.length-1},new Date().toISOString());
+            if(online) await upload([entry]);else {history.push(entry);save();}
         }catch(e){message(e.message);} finally {$('ladder-run').disabled=false;}
     };
+    return refresh;
 }

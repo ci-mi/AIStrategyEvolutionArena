@@ -1,7 +1,8 @@
 import {callArena, playMatch, parseGeneDocument, geneJSON} from './wasm_client.js';
+import {arenaPackage, DEFAULT_RULES_PARAMS, PRESETS, download} from './share_gif.js';
 import {initLadder} from './ladder_view.js';
 const $=id=>document.getElementById(id);
-const files=['miner_coop','raider_aggro','nomad_scout','v2/sentinel_fsm'];
+const files=['miner_coop','raider_aggro','nomad_scout','v2/sentinel_fsm','champions/t13_swiss','champions/t13_llm'];
 function node(tag,text) { const el=document.createElement(tag); if(text!==undefined) el.textContent=text; return el; }
 function button(label,fn) { const b=node('button',label); b.type='button'; b.onclick=fn; return b; }
 function label(parent,name,control) { const l=node('label',name+' '); l.append(control); parent.append(l); return control; }
@@ -15,7 +16,8 @@ function number(value,min,max,fn,optional=false) {
     el.onchange=()=>fn(optional && el.value==='' ? undefined : el.valueAsNumber); return el;
 }
 export function initWorkshop(onReplay) {
-    let defs,genes,gene,ready,revision=0,run;
+    let defs,genes,gene,ready,revision=0,run,restoredRivals=[];
+    let rules={};
     const message=t=>{$('work-message').textContent=t;};
     const sync=()=>{$('gene-json').value=geneJSON(gene,2); validate();};
     async function validate() {
@@ -99,6 +101,12 @@ export function initWorkshop(onReplay) {
         const json=async path=>{const r=await fetch(path);if(!r.ok) throw new Error('无法加载 '+path);return r.json();};
         [defs,...genes]=await Promise.all([json('../contracts/strategy.schema.json').then(s=>s.$defs),...files.map(f=>json('../contracts/examples/'+f+'.json'))]);
         genes.forEach((g,i)=>{$('template').add(new Option(g.name,i));const opt=new Option(g.name,i);opt.selected=i===1;$('opponents').add(opt);});
+        for(const name of Object.keys(PRESETS)) $('trial-preset').add(new Option(name,name));
+        $('trial-preset').onchange=()=>{
+            rules={...PRESETS[$('trial-preset').value]};
+            $('trial-width').value=rules.map_width??DEFAULT_RULES_PARAMS.map_width;
+            $('trial-height').value=rules.map_height??DEFAULT_RULES_PARAMS.map_height;
+        };
         gene=structuredClone(genes[0]);redraw();
         $('template').onchange=()=>{gene=structuredClone(genes[Number($('template').value)]);redraw();};
         $('gene-file').onchange=attempt(async()=>accept(await $('gene-file').files[0].text()));
@@ -118,20 +126,51 @@ export function initWorkshop(onReplay) {
             await callArena('validate', [raw], signal);
             return parseGeneDocument(raw);
         }
+        async function trialMatch(signal) {
+            const challenger = await current(signal);
+            const rivals=Array.from($('opponents').selectedOptions,o=>o.dataset.restored===undefined?genes[Number(o.value)]:restoredRivals[Number(o.dataset.restored)]);
+            if(!rivals.length||rivals.length>5) throw new Error('请选择 1 至 5 个对手');
+            return {seed:$('trial-seed').value,rules_params:{...rules,map_width:+$('trial-width').value,map_height:+$('trial-height').value},factions:[challenger,...rivals]};
+        }
+        $('trial-package').onclick=attempt(async()=>{
+            const text=arenaPackage(await trialMatch());
+            download(new Blob([text],{type:'application/json'}),'match.arena.json');
+        });
         $('trial').onclick=attempt(async()=>{
             run?.abort();run=new AbortController();
-            const challenger = await current(run.signal);
-            const rivals=Array.from($('opponents').selectedOptions,o=>genes[Number(o.value)]);
-            if(!rivals.length||rivals.length>5) throw new Error('请选择 1 至 5 个对手');
-            const match={seed:$('trial-seed').value,rules_params:{map_width:+$('trial-width').value,map_height:+$('trial-height').value},factions:[challenger,...rivals]};
+            const match=await trialMatch(run.signal);
             message('对局进行中');const result=await playMatch(match,run.signal);await onReplay(match,result.replay);
         });
         $('cancel-trial').onclick=()=>run?.abort();
         $('rival-file').onchange=attempt(async()=>{for(const file of $('rival-file').files){
             const raw=await file.text();await callArena('validate',[raw]);const g=parseGeneDocument(raw);genes.push(g);$('opponents').add(new Option(g.name,genes.length-1));}});
-        initLadder(genes.slice(),current,message);
+        const refreshLadder=initLadder(genes.slice(0,4),current,message);
         for(const name of ['editor','ladder']) $(name+'-tab').onclick=()=>{
-            $('editor-pane').hidden=name!=='editor';$('ladder-pane').hidden=name!=='ladder';};
+            $('editor-pane').hidden=name!=='editor';$('ladder-pane').hidden=name!=='ladder';
+            if(name==='ladder') refreshLadder().catch(e=>message(e.message));};
     }
-    return ()=>{ready??=setup().catch(e=>{ready=null;message(e.message);});return ready;};
+    return async match=>{
+        try {
+            ready??=setup();await ready;
+            if(!match) return;
+            $('editor-tab').click();
+            gene=parseGeneDocument(geneJSON(match.factions[0]));
+            rules={...match.rules_params};
+            $('trial-width').value=rules.map_width??32;$('trial-height').value=rules.map_height??32;
+            $('trial-seed').value=match.seed;
+            const effective={...DEFAULT_RULES_PARAMS,...rules};
+            const preset=Object.entries(PRESETS).find(([,p])=>Object.keys(effective).every(k=>effective[k]===(p[k]??DEFAULT_RULES_PARAMS[k])));
+            $('trial-preset').value=preset?.[0]??'';
+            $('template').selectedIndex=-1;
+            const select=$('opponents');
+            for(const option of [...select.options]) {
+                if(option.dataset.restored!==undefined) option.remove(); else option.selected=false;
+            }
+            restoredRivals=match.factions.slice(1);
+            restoredRivals.forEach((g,i)=>{
+                const option=new Option(g.name,String(i),false,true);option.dataset.restored=i;select.add(option);
+            });
+            redraw();
+        } catch(e) {ready=null;message(e.message);}
+    };
 }

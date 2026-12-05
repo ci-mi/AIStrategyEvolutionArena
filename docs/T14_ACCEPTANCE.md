@@ -1,0 +1,62 @@
+# T14 本机验收记录
+
+2026-12-05，Windows x64，T13 收口基线 `9b26ab6`。[T13 远端收口运行](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47517568024)
+
+## 1. 代码与契约
+
+- Studio 与测试位于 `evolver/studio.py`、`evolver/tests/test_studio.py`。天梯的 JSON 文件采用同目录临时文件、线程锁和原子替换。单局运行与对战包使用同一组冻结策略。
+- 前端变更位于 `viewer/index.html`、`viewer/src/{app,editor_view,evolution_view,ladder_view,share_gif,studio_view}.js`、`viewer/tests/{share_gif.test,browser}.mjs`。页面沿用现有样式。
+- 发布工作流位于 `.github/workflows/pages.yml`。静态资源包根目录并列包含 `viewer/` 与 `contracts/`。根入口跳转到 `./viewer/`。
+- `tools/validate_contracts.py` 会枚举精选目录并检查两份预期策略。运行 `.\.venv\Scripts\python.exe -B tools/validate_contracts.py` 退出 0，七份 Schema 与示例通过，三项反例均按预期拒绝。
+
+| 精选策略 | T13 来源 | 留出集独胜 |
+| --- | --- | --- |
+| `contracts/examples/champions/t13_llm.json` | B / seed_2026 / llm-v2 / gen_002 / slot_01 | 52/96 |
+| `contracts/examples/champions/t13_swiss.json` | A / seed_2027 / swiss-v2 / gen_001 / slot_31 | 51/96 |
+
+```text
+[OK] Strategy example valid: contracts\examples\champions\t13_llm.json
+[OK] Strategy example valid: contracts\examples\champions\t13_swiss.json
+```
+
+## 2. 编译
+
+VS2022 Build Tools，MSVC 19.44.35221.0，x64 Release。配置与构建均退出 0。Ninja 报告没有待编译目标。下列 PowerShell 命令从仓库根目录执行。
+
+```powershell
+$vs=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'
+$cmake=Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+$ninja=Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
+Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+& $cmake -S engine -B engine/build -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" -DCMAKE_BUILD_TYPE=Release
+& $cmake --build engine/build
+& (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir engine/build --output-on-failure
+```
+
+## 3. 运行时与测试
+
+| 检查 | 本机实测 |
+| --- | --- |
+| CTest | 13/13，10.27 秒 |
+| Python 3.10.11，`python -B -m pytest` | 194/194，最终复跑 52.57 秒。包含工作台重启、并发写入、500 条保留、重复合并、来源拒绝、路径隔离、16 KiB 限额和 DELETE 请求体检查 |
+| Node 18.20.8，语法和五套单测 | 70/70，0 跳过。12 种子的原生与 WASM 回放、摘要均逐字节一致 |
+| 分享链接 | 两方各 15 条规则。完整 URL 长度分别由 2009、2029、2350 字符降至 1278、1279、1294，缩短 36.39%、36.96%、44.94%。v1 兼容、v2 规范版本不符、uint64 最大种子和 256 KiB 上限均有回归 |
+| Chromium `--long` | 静态和真实 Studio 通过。覆盖策略与 MAP-Elites 注册、旧榜合并、定级持久化、回放回流、对战包重算与原生回放全文一致、桌面一屏与移动 DPR2 布局 |
+| 独立 Pages 静态包 | 47 个白名单文件。在非根 URL 前缀独立运行。默认回放、四套预设、WASM 试战、文件选择与拖放对战包、天梯、GIF 均通过。版本差异触发零次 WASM 重算。HTTP 失败、API 请求、控制台错误均为 0 |
+| 600 单位压测 | 6 方、128×128、连续满载 300 Tick。最终复跑 Worker 1148.30 ms，解析建索引 113.10 ms。60 帧绘制均值 9.27 ms，P95 9.70 ms。前一轮 P95 为 16.00 ms |
+| 5000 Tick 确定性 | 两次生成 SHA256 均为 `1f0bb69c82b36329064d249b79499e82c3a2c40ed15cb5c9eec00784bee67d97` |
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest
+node --test viewer/tests/parser.test.mjs viewer/tests/renderer.test.mjs viewer/tests/stats.test.mjs viewer/tests/wasm.test.mjs viewer/tests/share_gif.test.mjs
+node viewer/tests/benchmark.mjs
+node viewer/tests/browser.mjs --long
+node viewer/tests/browser.mjs --pages
+```
+
+## 4. 验收边界
+
+- 每个运行目录由一个 Studio 进程管理。多个浏览器通过该服务共享榜单。旧榜缺少策略版本时标记为 `unknown`，缺少时间时使用首次导入时间。
+- 纯回放 JSONL 只保存可视化所需的状态。回流工坊使用试战、分享链、对战包或新 Studio 单局保存的阵营基因。仅存 JSONL 的历史对局可继续观战。
+- 托管 Pages 的部署结果和线上地址需要由实际工作流验证。

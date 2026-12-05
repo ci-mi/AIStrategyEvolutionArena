@@ -12,9 +12,12 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
+from datetime import datetime
+from hashlib import sha256
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -235,9 +238,129 @@ class StudioJobManager:
             text = redact(text, secret)
         return text
 
+    def _store_path(self, name):
+        directory = self.runs_dir / "_ladder"
+        path = directory / (name + ".json")
+        if path.resolve() != path or directory.resolve() != directory or path == self.env_file:
+            raise StudioError(500, "天梯存储位置无效")
+        directory.mkdir(exist_ok=True)
+        return path
+
+    def _write_rows(self, name, rows):
+        path = self._store_path(name)
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(rows, stream, ensure_ascii=False, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except BaseException:
+                stream.close()
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _rows(self, name):
+        path = self._store_path(name)
+        if not path.exists():
+            self._write_rows(name, [])
+        rows = read_json(path)
+        if not isinstance(rows, list):
+            raise StudioError(500, "天梯存储格式无效")
+        return rows
+
+    def ladder(self):
+        with self.lock:
+            return dict(bosses=self._rows("bosses"), entries=self._rows("leaderboard"))
+
+    def add_boss(self, body):
+        with self.lock:
+            require(set(body) <= {"path", "cell", "label", "note"}, "守关策略字段无效")
+            ref = body.get("path")
+            require(isinstance(ref, str) and ref.startswith("studio-runs/"), "仅支持运行产物")
+            parts = ref.split("/")[1:]
+            require(all(public_component(p) for p in parts), "策略路径无效")
+            path = self.runs_dir.joinpath(*parts)
+            require(resolve_public(self.runs_dir, path) and path != self.env_file, "策略路径无效")
+            cell = None
+            if path.name == "map_elites.json":
+                coords = body.get("cell")
+                require(isinstance(coords, list) and len(coords) == 2 and all(type(v) is int for v in coords), "生态位坐标无效")
+                require(path.is_file(), "生态位存档不存在")
+                archive = read_json(path)
+                require(validator("map_elites").is_valid(archive), "生态位存档无效")
+                cell = next((c for c in archive["cells"] if [c["bin_x"], c["bin_y"]] == coords), None)
+                require(cell is not None, "生态位为空")
+                target = cell["strategy_path"].split("/")
+                require(all(public_component(p) for p in target), "精英策略路径无效")
+                path = path.parent.joinpath(*target)
+            else:
+                require("cell" not in body, "只有生态位存档接受坐标")
+            require(path.parent.name == "strategies" and path.suffix == ".json" and path.is_file()
+                    and resolve_public(self.runs_dir, path) and path != self.env_file, "只接受运行目录中的策略文件")
+            raw = path.read_bytes()
+            result = StrategyGatekeeper().validate(raw)
+            require(result.valid, "守关策略校验失败")
+            strategy = result.strategy
+            if cell:
+                require(cell["strategy_id"] == strategy["id"] and cell["strategy_sha256"] == sha256(raw).hexdigest(),
+                        "生态位与策略文件不一致")
+            label, note = body.get("label", strategy["name"]), body.get("note", "")
+            require(isinstance(label, str) and 0 < len(label.strip()) <= 64 and isinstance(note, str) and len(note) <= 256,
+                    "标签或备注长度无效")
+            source = path.relative_to(self.runs_dir).as_posix()
+            identifier = sha256(raw).hexdigest()
+            boss = dict(id=identifier, label=label.strip(), note=note, source=source, strategy=strategy)
+            require(clean_tree(boss, self.clean) == boss, "策略中含本机凭据")
+            rows = [r for r in self._rows("bosses") if r["id"] != identifier]
+            require(len(rows) < 500, "守关池已满")
+            self._write_rows("bosses", rows + [boss])
+            return boss
+
+    def remove_boss(self, identifier):
+        with self.lock:
+            rows = self._rows("bosses")
+            keep = [r for r in rows if r["id"] != identifier]
+            if len(keep) == len(rows):
+                raise StudioError(404, "没有此自定义守关策略")
+            self._write_rows("bosses", keep)
+            return {"removed": identifier}
+
+    def add_entry(self, entry):
+        fields = {"name", "version", "elo", "wins", "games", "ci95", "win_rate", "opponents", "timestamp"}
+        require(set(entry) == fields, "天梯战绩字段无效")
+        require(isinstance(entry["name"], str) and 0 < len(entry["name"].strip()) <= 64, "策略名称无效")
+        require(entry["version"] in ("1.0.0", "2.0.0", "unknown"), "策略版本无效")
+        integer(entry["elo"], 0, 10000000, "Elo")
+        games = integer(entry["games"], 1, 1000000, "局数")
+        wins = integer(entry["wins"], 0, games, "胜场")
+        if entry["opponents"] is not None or entry["version"] != "unknown":
+            integer(entry["opponents"], 1, games, "对手数")
+        rate, interval = entry["win_rate"], entry["ci95"]
+        require(type(rate) in (int, float) and 0 <= rate <= 1 and abs(rate-wins/games) < 1e-8, "胜率无效")
+        require(isinstance(interval, list) and len(interval) == 2 and all(type(v) in (int, float) for v in interval)
+                and 0 <= interval[0] <= interval[1] <= 1, "置信区间无效")
+        stamp = entry["timestamp"]
+        require(isinstance(stamp, str) and len(stamp) <= 32, "时间戳无效")
+        try:
+            parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            require(parsed.tzinfo is not None, "时间戳须包含时区")
+        except ValueError:
+            raise StudioError(400, "时间戳无效") from None
+        require(clean_tree(entry, self.clean) == entry, "战绩中含本机凭据")
+        with self.lock:
+            rows = self._rows("leaderboard")
+            if entry not in rows:
+                self._write_rows("leaderboard", (rows + [entry])[-500:])
+            return entry
+
     def _strategies(self):
         examples = ROOT / "contracts/examples"
         paths = [(p, examples, "baseline") for p in dict.fromkeys((*BASELINES, examples/"v2/sentinel_fsm.json", *sorted(examples.glob("*.json"))))]
+        paths.extend((p, examples, "champion") for p in sorted((examples/"champions").glob("*.json")))
         # os.walk does not follow symlinks. Prune reparse points and hidden trees explicitly on Windows.
         for folder, directories, files in os.walk(self.runs_dir):
             parent = Path(folder)
@@ -258,7 +381,7 @@ class StudioJobManager:
                     self.strategy_cache[path] = stamp, meta
                 meta = self.strategy_cache[path][1]
                 if meta:
-                    prefix = "contracts/examples/" if source == "baseline" else "studio-runs/"
+                    prefix = "contracts/examples/" if root == examples else "studio-runs/"
                     ref = prefix + path.relative_to(root).as_posix()
                     catalog[ref] = (path, dict(path=ref, source=source, id=meta[0], name=meta[1]))
             except OSError:
@@ -306,7 +429,11 @@ class StudioJobManager:
             if not self._artifact(directory / "summary.json"):
                 return {}
             replay = self._artifact(directory / "replay.jsonl")
-            return {"replay_url": replay} if replay else {}
+            package = self._artifact(directory / "match.arena.json")
+            result = {"replay_url": replay} if replay else {}
+            if replay and package:
+                result["package_url"] = package
+            return result
         index = directory / "generation_stats.json"
         url = self._artifact(index)
         if not url:
@@ -522,6 +649,12 @@ class StudioJobManager:
                     argv.extend(["--rules-param", f"{key}={json.dumps(val)}"])
             else:
                 directory = self.runs_dir / "studio_matches" / identifier
+                frozen = []
+                for path in paths:
+                    result = StrategyGatekeeper().validate(path.read_bytes())
+                    require(result.valid and clean_tree(result.strategy, self.clean) == result.strategy,
+                            "参战策略无效或含本机凭据")
+                    frozen.append(result.strategy)
                 config_path = directory / "match_config.json"
                 argv = [self.engine, "--config", config_path, "--replay-out", directory / "replay.jsonl",
                         "--summary-out", directory / "summary.json"]
@@ -531,9 +664,15 @@ class StudioJobManager:
             except FileExistsError:
                 raise StudioError(400, "运行名已存在，请换一个新名称") from None
             if not evolution:
-                config = dict(schema_version="1.0.0", seed=seed, rules_params=rules,
-                              factions=[{"strategy_path": str(p)} for p in paths])
-                write_json(config_path, config)
+                slots = []
+                for index, strategy in enumerate(frozen):
+                    filename = f"faction_{index}.json"
+                    write_json(directory / filename, strategy)
+                    slots.append({"strategy_path": filename})
+                write_json(config_path, dict(schema_version="1.0.0", seed=seed, rules_params=rules, factions=slots))
+                package = dict(spec_version="2.0.0", seed=str(seed), rules_params=rules, factions=frozen)
+                (directory / "match.arena.json").write_text(
+                    json.dumps(package, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             job = StudioJob(identifier, kind, run_id, directory, total)
             job.logs.append("任务已排队")
             self.jobs[identifier] = job
@@ -615,7 +754,7 @@ class StudioJobManager:
 # Local HTTP transport. Only the four explicit mounts below have a URL.
 def public_component(name):
     """Accept one unambiguous filename on both POSIX and Windows."""
-    return (bool(name) and not name.startswith(".") and not name.endswith((".", " "))
+    return (bool(name) and not name.startswith(".") and name.casefold() != "_ladder" and not name.endswith((".", " "))
             and not any(ch in '<>:"\\|?*' or ord(ch) < 32 or ord(ch) == 127 for ch in name)
             and not Path(name).is_reserved())
 
@@ -750,7 +889,7 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _discard_rejected_body(self):
         # Closing a Windows socket with unread POST bytes can reset a delivered 403.
         length = self.headers.get("Content-Length", "")
-        if self.command != "POST" or not re.fullmatch(r"[0-9]{1,6}", length):
+        if self.command not in ("POST", "DELETE") or not re.fullmatch(r"[0-9]{1,6}", length):
             return
         remaining = min(int(length), 65536)
         deadline = time.monotonic() + .25
@@ -764,13 +903,13 @@ class StudioHandler(BaseHTTPRequestHandler):
         except OSError:
             pass  # The denial was already sent; the peer may have closed.
 
-    def _body(self):
+    def _body(self, limit=65536):
         lengths = self.headers.get_all("Content-Length", [])
         if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0]):
             raise StudioError(400, "需要有效的请求长度")
         size = int(lengths[0])
-        if size > 65536:
-            raise StudioError(413, "请求超过 64 KiB")
+        if size > limit:
+            raise StudioError(413, f"请求超过 {limit // 1024} KiB")
         if not size:
             return {}
         if self.headers.get_content_type() != "application/json":
@@ -800,8 +939,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             path = unquote(raw_path, errors="strict")
             job = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)(/cancel)?", path)
             if self.command == "POST":
-                data = self._body()
-                if path in ("/api/matches", "/api/evolutions"):
+                data = self._body(16384 if path == "/api/ladder/entries" else 65536)
+                if path == "/api/ladder/bosses":
+                    self._json(201, self.manager.add_boss(data))
+                elif path == "/api/ladder/entries":
+                    self._json(201, self.manager.add_entry(data))
+                elif path in ("/api/matches", "/api/evolutions"):
                     kind = "match" if path.endswith("matches") else "evolution"
                     self._json(202, self.manager.submit(kind, data))
                 elif job and job[2]:
@@ -810,6 +953,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._json(200, self.manager.cancel(job[1]))
                 else:
                     raise StudioError(404, "接口不存在")
+            elif self.command == "DELETE":
+                require(not self.headers.get("Transfer-Encoding") and self.headers.get_all("Content-Length", []) in ([], ["0"]),
+                        "删除操作不接受请求体")
+                boss = re.fullmatch(r"/api/ladder/bosses/([0-9a-f]{64})", path)
+                if not boss:
+                    raise StudioError(404, "没有此自定义守关策略")
+                self._json(200, self.manager.remove_boss(boss[1]))
+            elif path == "/api/ladder":
+                self._json(200, self.manager.ladder())
             elif path == "/api/capabilities":
                 self._json(200, self.manager.capabilities())
             elif path == "/api/jobs":
@@ -827,7 +979,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         except OSError:
             self._json(500, {"error": "无法读取或写入本地文件"})
 
-    do_POST = do_HEAD = do_GET = _dispatch
+    do_DELETE = do_POST = do_HEAD = do_GET = _dispatch
 
     def _static(self, path):
         link = [("Link", '<./>; rel="index"')]

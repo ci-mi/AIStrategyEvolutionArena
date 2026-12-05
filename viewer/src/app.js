@@ -1,6 +1,6 @@
 import {initWorkshop} from './editor_view.js';
 import {playMatch} from './wasm_client.js';
-import {encodeMatch,decodeMatch,encodeGif,download} from './share_gif.js';
+import {encodeMatch,decodeMatch,encodeGif,download,arenaPackage,readArenaPackage} from './share_gif.js';
 import {studioView} from './studio_view.js';
 import {optionalArtifacts,hasDirectoryIndex} from './optional_artifacts.js';
 import {parseStats,parseABReport} from './stats_parser.js';
@@ -229,7 +229,8 @@ async function load(read, kind='replay', autoplay=false) {
             statsContract ??= await fetchText('../contracts/generation_stats.schema.json').then(JSON.parse);
             if (version!==loadVersion) return;
             const parsed=parseStats(text,statsContract);
-            showStats(parsed,url??null,indexed);
+            const bundledSample=document.querySelector('meta[name="arena-static"]') && url===new URL('../contracts/examples/sample_generation_stats.json',location.href).href;
+            showStats(parsed,bundledSample?null:(url??null),indexed);
             statsLabel=label+' ｜ '+parsed.generations.length+' 代';
             setMode('stats');
             return true;
@@ -242,7 +243,8 @@ async function load(read, kind='replay', autoplay=false) {
         updateZoomControls();
         replay=parsed;
         replayText=text; replayMatch=match??null;
-        $('share-match').disabled=!replayMatch;
+        $('share-match').disabled=$('export-package').disabled=!replayMatch;
+        $('edit-replay').hidden=!replayMatch;
         $('exports').disabled=false;
         canvas.parentElement.classList.toggle('has-reports',replay.eventIndex.ticksByType.ALL.length>0 || replay.eventIndex.milestones.size>0);
         tick=0;
@@ -262,7 +264,9 @@ async function load(read, kind='replay', autoplay=false) {
         return true;
     } catch (error) {
         if (version!==loadVersion) return;
-        status((kind==='stats'?'统计':'回放')+'加载失败：'+error.message+'。保留当前数据。',true);
+        const reason=(kind==='stats'?'统计':'回放')+'加载失败：'+error.message+'。保留当前数据。';
+        status(reason,true);
+        if(mode==='workshop') $('work-message').textContent=reason;
         return false;
     }
 }
@@ -270,6 +274,8 @@ function loadExample() {
     return load(async signal=>{
         try {
             await schema();
+            if(document.querySelector('meta[name="arena-static"]') || (!indexedExamples && !studio.online))
+                return {text:await fetchText(examples[1],signal),label:'契约示例回放'};
             const root=studio.online ? new URL('.',new URL(examples[0],location.href)) : new URL('../',location.href);
             const read=optionalArtifacts(root,indexedExamples);
             const response=await read(new URL(examples[0],location.href),signal);
@@ -282,21 +288,34 @@ function loadExample() {
     });
 }
 function loadFile(file) {
+    if(file?.name.toLowerCase().endsWith('.arena.json')) return load(async signal=>{
+        if(file.size>256*1024) throw Error('对战包超过 256 KiB');
+        const match=readArenaPackage(await file.text());
+        const result=await playMatch(match,signal);
+        return {text:result.replay,match,label:file.name};
+    },'replay',true);
     if (file) return load(async()=>({text:await file.text(),label:file.name}),'detect');
 }
 
-function loadURL(path, autoplay=false, kind='replay', sourceLabel=null, readArtifact=null) {
+function loadURL(path, autoplay=false, kind='replay', sourceLabel=null, readArtifact=null, packageURL=null) {
     return load(async signal=>{
         const url=new URL(path,location.href);
         if (!['http:','https:'].includes(url.protocol)) throw Error('地址需要使用 HTTP 或 HTTPS');
+        if(!studio.online && url.pathname.startsWith('/api/')) throw Error('静态页面无法载入工作台 API 地址');
         const response=readArtifact ? await readArtifact(url,signal) : await fetch(url,{signal});
         if (!response.ok) throw Error('读取失败（HTTP '+response.status+'）');
-        return {text:await response.text(),label:sourceLabel??url.pathname.split('/').pop(),url:response.url,indexed:hasDirectoryIndex(response)};
+        const match=packageURL ? readArenaPackage(await fetchText(packageURL,signal)) : null;
+        return {match,text:await response.text(),label:sourceLabel??url.pathname.split('/').pop(),url:response.url,indexed:hasDirectoryIndex(response)};
     },kind,autoplay);
 }
 $('sample-stats').onclick=()=>loadURL('../contracts/examples/sample_generation_stats.json',false,'stats','契约示例统计');
 $('open-stats').onclick=()=>$('stats-file').click();
 $('stats-file').onchange=()=>{const [file]=$('stats-file').files; $('stats-file').value='';loadFile(file);};
+$('open-package').onchange=()=>{const [file]=$('open-package').files;$('open-package').value='';loadFile(file);};
+$('edit-replay').onclick=()=>{const match=replayMatch;navigate('workshop');workshop(match);};
+$('export-package').onclick=()=>{try {
+    download(new Blob([arenaPackage(replayMatch)],{type:'application/json'}),'match.arena.json');
+} catch(error) {$('export-note').textContent=error.message;}};
 $('open').onclick=()=>$('file').click();
 $('demo').onclick=loadExample;
 $('file').onchange=()=>{const [file]=$('file').files; $('file').value='';loadFile(file);};
@@ -520,6 +539,7 @@ resizeObserver.observe($('timeline-events'));
 window.addEventListener('resize',resize);
 const params=new URLSearchParams(location.search);
 async function loadShare() {
+    setMode('replay');
     return load(async signal=>{
         const match=await decodeMatch(location.hash.slice(7));
         const result=await playMatch(match,signal);

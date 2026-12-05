@@ -9,6 +9,10 @@
 | [evolver/](evolver/README.md) | Python 批量对局和多代演化，输出策略、战报及 `generation_stats.json`。 |
 | [viewer/](viewer/README.md) | 浏览器回放、演化分析、运行控制台与离线策略工坊，使用原生 JavaScript。 |
 
+## 浏览器静态版
+
+策略工坊支持 WASM 试战、四套预设、分享链接与 `.arena.json` 重算。运行 `node viewer/tests/browser.mjs --pages` 可在临时目录独立验收发布包。Pages 使用 GitHub Actions 作为发布来源。[发布工作流](.github/workflows/pages.yml)
+
 ## Windows 快速开始
 
 从仓库根目录打开 PowerShell。准备 VS2022 Build Tools 的“使用 C++ 的桌面开发”工作负载（含 x64 MSVC 和适用于 Windows 的 C++ CMake 工具）、Python 3.10+ 和 Node.js 18.20+。前端单测使用 Node 内置测试框架。无头验收另需 Chrome 或 Edge。

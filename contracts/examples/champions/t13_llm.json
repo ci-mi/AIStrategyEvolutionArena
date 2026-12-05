@@ -1,0 +1,336 @@
+{
+  "rationale": "T13 llm-v2，演化种子 2026，原策略 s1_g02，独立留出集独胜 52/96。",
+  "rules": [
+    {
+      "id": "attack_adjacent_weakest",
+      "priority": 95,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "ATTACK",
+        "attack_target": "LOWEST_ENERGY_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "reproduce_on_surplus",
+      "priority": 80,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "REPRODUCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 110
+          },
+          {
+            "metric": "ADJACENT_FREE_CELLS",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "rally_on_spotted_enemy",
+      "priority": 72,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "BROADCAST",
+        "signal_type": "RALLY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "VISIBLE_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 2
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 55
+          },
+          {
+            "metric": "HEARD_ALLY_SIGNAL_RALLY",
+            "op": "EQ",
+            "value": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "chase_weakest_enemy",
+      "priority": 70,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_WEAKEST_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "VISIBLE_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 40
+          }
+        ]
+      ]
+    },
+    {
+      "id": "raid_enemy_ore_signal",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "MAX_VISIBLE_RESOURCE",
+          "op": "GTE",
+          "value": 15
+        },
+        {
+          "metric": "SELF_ENERGY",
+          "op": "GTE",
+          "value": 50
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_RICHEST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "HEARD_ENEMY_SIGNAL_RICH_ORE",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 50
+          }
+        ]
+      ]
+    },
+    {
+      "id": "join_ally_rally",
+      "priority": 55,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ALLY_SIGNAL",
+        "signal_type": "RALLY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "HEARD_ALLY_SIGNAL_RALLY",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 45
+          }
+        ]
+      ]
+    },
+    {
+      "id": "opportunistic_harvest",
+      "priority": 45,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "CELL_RESOURCE",
+          "op": "GTE",
+          "value": 1
+        },
+        {
+          "metric": "SELF_ENERGY",
+          "op": "LT",
+          "value": 130
+        }
+      ],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 10
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 100
+          }
+        ]
+      ]
+    },
+    {
+      "id": "seek_food_when_hungry",
+      "priority": 38,
+      "weight": 6,
+      "conditions": [
+        {
+          "metric": "SELF_ENERGY",
+          "op": "LT",
+          "value": 55
+        },
+        {
+          "metric": "NEAREST_RESOURCE_DIST",
+          "op": "LT",
+          "value": 999
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_NEAREST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 55
+          },
+          {
+            "metric": "NEAREST_RESOURCE_DIST",
+            "op": "LT",
+            "value": 999
+          }
+        ]
+      ]
+    },
+    {
+      "id": "patrol_center",
+      "priority": 20,
+      "weight": 4,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_MAP_CENTER"
+      }
+    },
+    {
+      "id": "patrol_random",
+      "priority": 20,
+      "weight": 1,
+      "conditions": [
+        {
+          "metric": "SELF_ENERGY",
+          "op": "GTE",
+          "value": 50
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "RANDOM_WALK"
+      }
+    },
+    {
+      "id": "harvest_when_low",
+      "priority": 90,
+      "weight": 14,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 135
+          },
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "harvest_if_adjacent_resource",
+      "priority": 92,
+      "weight": 14,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 135
+          }
+        ]
+      ]
+    },
+    {
+      "id": "move_to_richest_visible",
+      "priority": 62,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_RICHEST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "MAX_VISIBLE_RESOURCE",
+            "op": "GTE",
+            "value": 15
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 30
+          }
+        ]
+      ]
+    }
+  ],
+  "parent_ids": [
+    "s1_g01"
+  ],
+  "schema_version": "2.0.0",
+  "id": "t13_llm",
+  "generation": 2,
+  "name": "演化策略师冠军",
+  "tags": [
+    "t13",
+    "llm"
+  ]
+}

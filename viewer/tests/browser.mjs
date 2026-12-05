@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFile,writeFile,mkdir,mkdtemp,readdir,copyFile,rm} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,mkdtemp,readdir,copyFile,rm,lstat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -12,10 +12,63 @@ import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
+const pages=process.argv.includes('--pages');
+const sitePrefix='/arena-preview/';
+const siteFiles=new Set(), siteFailures=[];
+let siteDirectory;
+async function assemblePages(directory) {
+    await mkdir(directory); // Refuse a stale build or an existing non-empty publication directory.
+    const names=['viewer/index.html','viewer/wasm/arena_sim.js','viewer/wasm/arena_sim.wasm',
+        ...['styles','panels','evolution','studio','workshop'].map(n=>'viewer/'+n+'.css'),
+        ...['strategy','match_config','batch_manifest','replay_frame','generation_stats','benchmark_report','map_elites'].map(n=>'contracts/'+n+'.schema.json'),
+        ...['miner_coop','raider_aggro','nomad_scout','v2/sentinel_fsm','champions/t13_swiss','champions/t13_llm',
+            'sample_match_config','sample_batch_manifest','sample_generation_stats','sample_benchmark_report','sample_map_elites'].map(n=>'contracts/examples/'+n+'.json'),
+        'contracts/examples/sample_replay.jsonl'];
+    // Follow only runtime module imports from the browser entry point and its worker.
+    const modules=['viewer/src/app.js','viewer/src/wasm_worker.js'];
+    for(let i=0;i<modules.length;i++) {
+        const name=modules[i], text=await readFile(path.join(root,name),'utf8');
+        for(const match of text.matchAll(/(?:from\s*|import\s*)['"](\.\.?\/[^'"]+\.js)['"]/g)) {
+            const dependency=path.posix.normalize(path.posix.join(path.posix.dirname(name),match[1]));
+            if(dependency==='viewer/wasm/arena_sim.js') continue;
+            assert.match(dependency,/^viewer\/src\/[\w-]+\.js$/);
+            if(!modules.includes(dependency)) modules.push(dependency);
+        }
+    }
+    for(const name of [...names,...modules]) {
+        const source=path.join(root,name), target=path.join(directory,name);
+        assert((await lstat(source)).isFile(),name);
+        await mkdir(path.dirname(target),{recursive:true});
+        if(name.endsWith('.wasm')) await copyFile(source,target);
+        else {
+            let data=await readFile(source,'utf8');
+            assert(!/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_[A-Za-z0-9_]{25,}|sk-[A-Za-z0-9_-]{24,}|AKIA[A-Z0-9]{16})/.test(data),name+' contains credentials');
+            if(name==='viewer/index.html') {
+                assert(!data.includes('name="arena-studio"'));
+                data=data.replace('</head>','<meta name="arena-static" content="1">\n</head>');
+                for(const m of data.matchAll(/(?:src|href)="\.\/([^"]+)"/g))
+                    assert([...names,...modules].includes('viewer/'+m[1]),'missing '+m[1]);
+            }
+            await writeFile(target,data);
+        }
+        siteFiles.add(name);
+    }
+    await writeFile(path.join(directory,'index.html'),'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="icon" href="data:,"><meta http-equiv="refresh" content="0;url=./viewer/"><title>AI 策略进化竞技场</title><a href="./viewer/">进入竞技场</a></html>');
+    siteFiles.add('index.html');
+    console.log('Pages package: '+siteFiles.size+' allowlisted files');
+}
+async function servePages(pathname,res) {
+    let name=pathname.startsWith(sitePrefix)?pathname.slice(sitePrefix.length):null;
+    if(name!==null && (!name || name.endsWith('/'))) name+='index.html';
+    if(!siteFiles.has(name)) {siteFailures.push(pathname);res.writeHead(404).end();return;}
+    const types={'.html':'text/html','.js':'text/javascript','.wasm':'application/wasm','.json':'application/json','.css':'text/css'};
+    res.writeHead(200,{'Content-Type':types[path.extname(name)]||'text/plain'}).end(await readFile(path.join(siteDirectory,name)));
+}
+
 const evidence=path.join(root,'viewer/build');
 const realPath='engine/build/reproducibility/replay-1.jsonl';
 const examplePath='contracts/examples/sample_replay.jsonl';
-const real=(await readFile(path.join(root,realPath),'utf8')).trim().split('\n').map(JSON.parse);
+const real=pages?[]:(await readFile(path.join(root,realPath),'utf8')).trim().split('\n').map(JSON.parse);
 const frames=real.slice(1,-1), last=frames.length-1, header=real[0];
 const browser=process.env.VIEWER_BROWSER || [
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -32,6 +85,7 @@ let missing=false, missingStrategy=null, missingBenchmark=false, corruptBenchmar
 const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
     if (pathname.startsWith('/api/')) staticApiRequests.push(pathname);
+    if(pages) return servePages(pathname,res);
     // Mirror the directory listings of the documented python -m http.server workflow.
     const directory = pathname.startsWith('/fixture/') ? path.join(run,pathname.slice(9)) : path.join(root,pathname.slice(1));
     if (pathname.endsWith('/') && pathname!=='/viewer/' &&
@@ -49,7 +103,7 @@ const server=createServer(async(req,res)=>{
     const name=pathname==='/viewer/' ? 'viewer/index.html' : pathname.slice(1);
     const permitted=/^viewer\/(?:index\.html|[\w-]+\.css|src\/[\w-]+\.js)$/.test(name)
         || /^viewer\/wasm\/arena_sim\.(js|wasm)$/.test(name)
-        || /^contracts\/examples\/(miner_coop|nomad_scout|raider_aggro|v2\/sentinel_fsm)\.json$/.test(name)
+        || /^contracts\/examples\/(miner_coop|nomad_scout|raider_aggro|v2\/sentinel_fsm|champions\/t13_(?:swiss|llm))\.json$/.test(name)
         || ['contracts/strategy.schema.json','contracts/map_elites.schema.json',realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
         || /^fixture\/(?:qd\/|ab\/(?:[\w-]+\/)?)?(?:(?:generation_stats|benchmark|map_elites|ab_report|llm_usage|lineage_memory)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
     if (name==='fixture/llm_usage.json') {
@@ -394,6 +448,7 @@ async function checkLiveStudio() {
     assert.equal(await evaluate(field('match','map_preset')+'.value'),'32x32');
     await checkStudioLayout('Online Studio');
     const seed='18446744073709551615';
+    await setField('match','tactics','高频信号战');
     await setField('match','seed',seed);
     await setField('match','max_ticks',40);
     await click('run-match');
@@ -406,6 +461,19 @@ async function checkLiveStudio() {
     const matchDirectory=path.dirname(matchReplay.path.slice('/studio-runs/'.length));
     const matchConfig=JSON.parse(await readFile(path.join(runsDir,matchDirectory,'match_config.json'),'utf8'));
     assert.equal(matchConfig.rules_params.max_ticks,40);
+    assert.equal(matchConfig.rules_params.signal_radius,20);
+    const reproduced=await evaluate(`(async()=>{
+        const {readArenaPackage}=await import('./src/share_gif.js');
+        const {playMatch}=await import('./src/wasm_client.js');
+        const replayURL=${JSON.stringify(matchReplay.path)};
+        const packageURL=new URL('match.arena.json',new URL(replayURL,location.href));
+        const match=readArenaPackage(await (await fetch(packageURL)).text());
+        return (await playMatch(match)).replay===await (await fetch(replayURL)).text();
+    })()`);
+    assert(reproduced,'Studio package must reproduce the complete native replay');
+
+    assert.equal(await evaluate(el('edit-replay')+'.hidden'),false);
+    await click('edit-replay');await until(el('trial-seed')+'.value==='+JSON.stringify(seed));
 
     await click('studio-mode');
     assert(await evaluate(el('protocol-field')+'.hidden'));
@@ -414,6 +482,7 @@ async function checkLiveStudio() {
     await setField('evo','generations',2);
     await setField('evo','seeds_per_generation',1);
     await setField('evo','bench_seeds',4);
+    await setField('evo','tactics','资源荒漠');
     await setField('evo','evolution_seed',2026);
     await setField('evo','max_ticks',25);
     await click('run-evolution');
@@ -426,6 +495,7 @@ async function checkLiveStudio() {
     await click('studio-analyze');
     await until(el('stats-mode')+'.getAttribute("aria-pressed")==="true" && '+el('overview')+'.textContent.includes("browser_random")');
     await until(el('overview')+'.textContent.includes("基准最佳")');
+    await click('register-boss');await until(el('register-boss')+'.textContent==="已加入天梯守关池"');
     const statsPath='/studio-runs/'+runId+'/generation_stats.json';
     assert(studioResponses.some(r=>r.path===statsPath && r.status===200));
     const output=path.join(runsDir,runId);
@@ -434,6 +504,7 @@ async function checkLiveStudio() {
     assert.equal(result.summary.completed_generations,2);
     assert.equal(result.config.seeds_per_generation,1);
     assert.equal(result.config.rules_params.max_ticks,25);
+    assert.equal(result.config.rules_params.resource_cluster_count,3);
     assert.equal(result.evolution_seed,2026);
     assert.equal(await evaluate(el('metric')+'.options.length'),6);
     assert.equal(await evaluate('document.querySelectorAll("#curve [role=button]").length'),6);
@@ -476,6 +547,20 @@ async function checkLiveStudio() {
     const explicit=evolutionRequests.find(r=>r.run_id===zeroRun);
     assert.equal(explicit.map_elites,true);
     assert.equal(explicit.crossover_rate,0);
+    await click('studio-analyze');await until('document.querySelector("#qd-grid button:enabled")!==null');
+    await evaluate('document.querySelector("#qd-grid button:enabled").click()');
+    await evaluate('document.querySelector("#qd-elite button").click()');
+    await until('document.querySelector("#qd-elite button")?.textContent==="已加入天梯守关池"');
+    await click('workshop-mode');await click('ladder-tab');
+    await until(el('ladder-bosses')+'.childElementCount>=1');
+    assert.equal(await content('ladder-source'),'本地工作台持久库');
+    await evaluate('localStorage.setItem("arena.ladder.v1",JSON.stringify([{name:"旧纪录",elo:150000,wins:6,games:15}]))');
+    await click('merge-ladder');await until(el('ladder-board')+'.rows.length===1');
+    await click('merge-ladder');await until(el('work-message')+'.textContent.includes("已合并")');
+    await click('ladder-run');await until(el('ladder-board')+'.rows.length===2',45000);
+    await send('Page.navigate',{url:studioURL+'?mode=workshop'});await until(el('work-message')+'?.textContent.includes("校验通过")');
+    await click('ladder-tab');await until(el('ladder-board')+'.rows.length===2');
+    console.log('Studio match package, presets, strategy and MAP-Elites registration, idempotent legacy merge and saved placement passed');
     for (const [route,status] of [['/api/capabilities',200],['/api/jobs',200],['/api/matches',202],['/api/evolutions',202]]) {
         assert(studioResponses.some(r=>r.path===route && r.status===status),route);
     }
@@ -499,9 +584,52 @@ async function closeTestServices() {
     }
 }
 
+async function verifyPages(url) {
+    await send('Page.navigate',{url});
+    await until(el('status')+'?.textContent.includes("契约示例回放")');
+    await click('sample-stats');await until(el('stats-content')+' && !'+el('stats-content')+'.hidden');
+    await click('workshop-mode');await until(el('work-message')+'?.textContent.includes("校验通过")');
+    await evaluate("window.savedBlob=null; URL.createObjectURL=b=>{window.savedBlob=b;return 'blob:test'};HTMLAnchorElement.prototype.click=()=>{}");
+    for(const [name,k,v] of [['标准均衡','map_width',32],['资源荒漠','upkeep_cost',2],['高频信号战','signal_radius',20],['大军团混战','map_width',64]]) {
+        await change('trial-preset',name);await evaluate('window.savedBlob=null');await click('trial-package');await until('!!window.savedBlob');
+        assert.equal(await evaluate('savedBlob.text().then(t=>JSON.parse(t).rules_params['+JSON.stringify(k)+'])'),v);
+    }
+    await change('trial-preset','高频信号战');
+    await click('trial');await until(el('status')+'.textContent.includes("工坊试战")',20000);
+    await click('exports');await click('export-package');
+    const json=await evaluate('savedBlob.text()'), file=path.join(run,'roundtrip.arena.json');
+    await writeFile(file,json);await click('close-export');await fileInput(file);
+    await until(el('status')+'.textContent.includes("roundtrip.arena.json")',20000);
+    await click('edit-replay');await until(el('trial-preset')+'.value==="高频信号战"');
+    assert.equal(await evaluate(el('trial-seed')+'.value'),JSON.parse(json).seed);
+    await evaluate('window.dispatchEvent(new DragEvent("drop",{dataTransfer:(()=>{const dt=new DataTransfer();dt.items.add(new File(['+JSON.stringify(json)+'],"dropped.arena.json"));return dt;})()}))');
+    await until(el('status')+'.textContent.includes("dropped.arena.json")',20000);
+    await metrics(1280,800,1);assert(await evaluate('document.documentElement.scrollHeight<=800'));
+    await metrics(390,844,2);assert(await evaluate('document.documentElement.scrollWidth<=390'));
+    await checkTypeScale('Pages mobile replay');
+    await click('exports');await evaluate(el('gif-start')+'.value=0;'+el('gif-end')+'.value=1');
+    await click('gif-export');assert.equal(await evaluate('savedBlob.slice(0,6).text()'),'GIF89a');
+    await click('close-export');await click('edit-replay');await click('ladder-tab');await click('ladder-run');
+    await until(el('ladder-board')+'.rows.length===1',45000);
+    assert.equal(await content('ladder-source'),'此浏览器本地存储');
+    await evaluate(`(async()=>{
+        const raw=JSON.stringify({v:2,spec:'9.0.0'});
+        const zipped=await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+        window.matchCalls=0;
+        const post=Worker.prototype.postMessage;
+        Worker.prototype.postMessage=function(task,...args){if(task.operation==='match') ++window.matchCalls;return post.call(this,task,...args);};
+        location.hash='match='+btoa(String.fromCharCode(...new Uint8Array(zipped))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+    })()`);
+    await until(el('status')+'.textContent.includes("已停止自动重算")');
+    assert((await content('status')).includes('9.0.0'));
+    assert.equal(await evaluate('window.matchCalls'),0);
+    assert.deepEqual(siteFailures,[]);assert.deepEqual(staticApiRequests,[]);assert.deepEqual(errors,[]);
+    console.log('Pages root redirect, sample replay and stats, four presets, WASM trial, arena package file/drop, edit, ladder and GIF passed; HTTP failures=0, API requests=0, console errors=0');
+}
+
 const tempRoot=path.resolve(tmpdir());
 const run=await mkdtemp(path.join(tempRoot,'arena-browser-'));
-try {
+function generateFixture() {
     const fixture=spawnSync(python,['-B','-c',[
         'import sys, os, threading',
         'from pathlib import Path',
@@ -523,21 +651,9 @@ try {
         '    sys.exit(code)'
     ].join('\n'),run],{cwd:root,encoding:'utf8',env:{...process.env,LLM_API_KEY:'',LLM_PROTOCOL:'patch',LLM_INPUT_COST_PER_1M:'0',LLM_OUTPUT_COST_PER_1M:'0',LLM_MAX_TOTAL_TOKENS:'100000',PYTHONIOENCODING:'utf-8'}});
     assert.equal(fixture.status,0,fixture.stderr);
-    const stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
+}
 
-    server.listen(0,'127.0.0.1');
-    await once(server,'listening');
-    const url='http://127.0.0.1:'+server.address().port+'/viewer/';
-    proc=spawn(browser,['--headless','--disable-background-networking','--no-first-run','--no-default-browser-check',
-        '--remote-debugging-pipe','--user-data-dir='+path.join(run,'test-profile'),'about:blank'],
-        {stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
-    await once(proc,'spawn');
-    proc.stdio[4].on('data',receiveBrowserData);
-    const version=await send('Browser.getVersion');
-    const {targetId}=await send('Target.createTarget',{url:'about:blank'});
-    ({sessionId:session}=await send('Target.attachToTarget',{targetId,flatten:true}));
-    await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
-    await metrics(1280,800,1);
+async function verifyWorkspace(url,version,stats) {
     if (process.argv.includes('--long')) await checkFullLoad(url);
     await checkStaticStudio(url);
     await send('Page.navigate',{url:url+'?stats=../fixture/qd/generation_stats.json'});
@@ -976,6 +1092,34 @@ try {
     assert.deepEqual(staticApiRequests,[],'static mode dispatched an API request');
     if (process.argv.includes('--long')) await checkLiveStudio();
     await publishScreenshots();
+}
+
+try {
+    let stats;
+    if(pages) {
+        const index=process.argv.indexOf('--output-dir');
+        siteDirectory=index===-1?path.join(run,'site'):path.resolve(process.argv[index+1]);
+        await assemblePages(siteDirectory);
+    } else {
+        generateFixture();
+        stats=JSON.parse(await readFile(path.join(run,'generation_stats.json'),'utf8'));
+    }
+
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const url='http://127.0.0.1:'+server.address().port+'/viewer/';
+    proc=spawn(browser,['--headless','--disable-background-networking','--no-first-run','--no-default-browser-check',
+        '--remote-debugging-pipe','--user-data-dir='+path.join(run,'test-profile'),'about:blank'],
+        {stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
+    await once(proc,'spawn');
+    proc.stdio[4].on('data',receiveBrowserData);
+    const version=await send('Browser.getVersion');
+    const {targetId}=await send('Target.createTarget',{url:'about:blank'});
+    ({sessionId:session}=await send('Target.attachToTarget',{targetId,flatten:true}));
+    await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
+    await metrics(1280,800,1);
+    if(pages) await verifyPages(new URL(sitePrefix,url).href);
+    else await verifyWorkspace(url,version,stats);
 } finally {
     try {
         await closeTestServices();

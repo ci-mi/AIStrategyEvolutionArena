@@ -1,3 +1,4 @@
+import {PRESETS, DEFAULT_RULES_PARAMS} from './share_gif.js';
 import {createFactionBadge} from './factions.js';
 
 const $ = id => document.getElementById(id);
@@ -5,9 +6,11 @@ const statusNames = {queued: '等待运行', running: '运行中', succeeded: '�
 const kindNames = {match: '单局对局', evolution: '多代演化'};
 const isActive = job => job?.status === 'queued' || job?.status === 'running';
 
-async function request(path, body) {
-    const options = body === undefined ? {} : {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body
+export const studioOnline=()=>document.querySelector('meta[name="arena-studio"]')?.content==='1';
+export async function request(path, body, method=body===undefined?'GET':'POST') {
+    if(!studioOnline()) throw Error('需要连接本地工作台');
+    const options = body === undefined ? {method} : {
+        method, headers: {'Content-Type': 'application/json'}, body
     };
     const response = await fetch('/api/' + path, {...options, cache: 'no-store'});
     const data = await response.json();
@@ -94,7 +97,7 @@ function historyList(jobs, recent, openArtifact) {
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = label;
-            button.onclick = () => openArtifact(url, kind);
+            button.onclick = () => openArtifact(url, kind, record.artifacts.package_url);
             row.append(button);
         }
         rows.push(row);
@@ -108,7 +111,7 @@ function historyList(jobs, recent, openArtifact) {
 }
 
 export function studioView(loadURL) {
-    const online = document.querySelector('meta[name="arena-studio"]')?.content === '1';
+    const online = studioOnline();
     $('studio-offline').hidden = online;
     $('studio-online').hidden = !online;
     if (!online) {
@@ -168,10 +171,10 @@ export function studioView(loadURL) {
         matchPicker.update(caps.strategies);
         evoPicker.update(caps.strategies);
     }
-    async function openArtifact(path, kind) {
+    async function openArtifact(path, kind, packageURL=null) {
         if (!path) return;
         notice();
-        const ok = await loadURL(path, kind === 'replay', kind);
+        const ok = await loadURL(path, kind === 'replay', kind, null, null, kind==='replay'?packageURL:null);
         if (ok === false) notice('产物加载失败。' + $('status').textContent);
     }
     function monitor(job) {
@@ -221,7 +224,7 @@ export function studioView(loadURL) {
     function watchCompleted(job) {
         if (!mayPoll() || !job || job.id !== autoWatch || isActive(job)) return;
         autoWatch = null;
-        if (job.status === 'succeeded') openArtifact(job.artifacts?.replay_url, 'replay');
+        if (job.status === 'succeeded') openArtifact(job.artifacts?.replay_url, 'replay', job.artifacts?.package_url);
     }
     async function refresh() {
         if (pending) return;
@@ -273,17 +276,18 @@ export function studioView(loadURL) {
     function build(form) {
         const fields = form.elements;
         const max_ticks = fields.max_ticks.valueAsNumber;
+        const preset=PRESETS[fields.tactics.value]??{};
         if (form === matchForm) {
             const dimensions = fields.map_preset.value === 'custom' ?
                 [fields.map_width.valueAsNumber, fields.map_height.valueAsNumber] :
                 fields.map_preset.value.split('x').map(Number);
             return withSeed({strategies: matchPicker.selected(), rules_params: {
-                map_width: dimensions[0], map_height: dimensions[1], max_ticks
+                ...preset, map_width: dimensions[0], map_height: dimensions[1], max_ticks
             }}, 'seed', fields.seed.value);
         }
         const payload = {mutator: fields.mutator.value, strategies: evoPicker.selected(),
             generations: fields.generations.valueAsNumber, seeds_per_generation: fields.seeds_per_generation.valueAsNumber,
-            bench_seeds: fields.bench_seeds.valueAsNumber, elite_count: fields.elite_count.valueAsNumber, rules_params: {max_ticks}};
+            bench_seeds: fields.bench_seeds.valueAsNumber, elite_count: fields.elite_count.valueAsNumber, rules_params: {...preset,max_ticks}};
         if (fields.population_size.value) payload.population_size=fields.population_size.valueAsNumber;
         for (const key of ['schedule_mode','strategy_version'])
             if (fields[key].value) payload[key]=fields[key].value;
@@ -314,6 +318,18 @@ export function studioView(loadURL) {
         if (failed) notice(failed);
     }
     for (const form of [matchForm, evoForm]) {
+        const fields=form.elements;
+        fields.tactics.add(new Option("自定义配置",""));
+        for(const name of Object.keys(PRESETS)) fields.tactics.add(new Option(name,name));
+        fields.tactics.onchange=()=>{
+            const rules={...DEFAULT_RULES_PARAMS,...PRESETS[fields.tactics.value]};
+            fields.max_ticks.value=rules.max_ticks;
+            if(form===matchForm) {
+                fields.map_preset.value=rules.map_width===32?'32x32':'custom';
+                fields.map_preset.onchange();
+                fields.map_width.value=rules.map_width;fields.map_height.value=rules.map_height;
+            }
+        };
         form.onsubmit = event => {
             event.preventDefault();
             if (pending || isActive(current)) return;
@@ -336,7 +352,7 @@ export function studioView(loadURL) {
     $('cancel-job').onclick = () => {
         if (!pending && isActive(current)) mutate('jobs/' + encodeURIComponent(current.id) + '/cancel', '{}');
     };
-    $('studio-watch').onclick = () => openArtifact(current?.artifacts?.replay_url, 'replay');
+    $('studio-watch').onclick = () => openArtifact(current?.artifacts?.replay_url, 'replay', current?.artifacts?.package_url);
     $('studio-analyze').onclick = () => openArtifact(current?.artifacts?.stats_url, 'stats');
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) clearTimeout(timer);
