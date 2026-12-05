@@ -32,3 +32,4 @@ replays/
 *.swp
 Thumbs.db
 .DS_Store
+*.gdoc
