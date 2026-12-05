@@ -104,3 +104,5 @@ LLM 或混合运行通过 HTTP 打开时，查看器从目录索引发现 `llm_u
 调用 WASM 接口迁移策略时，`callArena('migrateText', raw)` 返回可直接保存为 UTF-8 文件的 JSON 文本，保留超长整数代数。`callArena('migrate', raw)` 返回普通 JavaScript 对象，超出安全整数范围时会提示改用文本接口。工坊切换版本使用文本接口。
 
 重新编译本机离线模块可运行 `powershell -ExecutionPolicy Bypass -File tools/setup_emsdk.ps1 -BuildWasm`。
+
+先运行 `node viewer/tests/benchmark.mjs` 生成原生回放，再运行 `node viewer/tests/browser.mjs --long`。满载用例从每方 20 个单位繁殖到 100 个，逐 Tick 核验六方连续 300 Tick 满员。浏览器通过正式 WASM Worker 重算完整回放，与原生 SHA256 对账，在 1280×800、DPR 1 下对真实回放画布连续绘制 60 帧。计时分别覆盖 Worker 启动至回传、解析建索引、Canvas 提交及同步像素读回，绘制时间排除等待下一次动画帧的间隔。

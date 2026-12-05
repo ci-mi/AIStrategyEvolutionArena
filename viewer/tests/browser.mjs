@@ -94,10 +94,10 @@ function receiveBrowserData(chunk) {
         if (m.method==='Log.entryAdded' && m.params.entry.level==='error') errors.push({url:m.params.entry.url,message:m.params.entry.text});
     }
 }
-function send(method,params={},sessionId=session) {
+function send(method,params={},sessionId=session,timeoutMs=12000) {
     const id=++serial;
     return new Promise((resolve,reject)=>{
-        const timeout=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method));},12000);
+        const timeout=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method));},timeoutMs);
         pending.set(id,m=>{clearTimeout(timeout);m.error?reject(Error(m.error.message)):resolve(m.result);});
         proc.stdio[3].write(JSON.stringify({id,method,params,sessionId:sessionId??undefined})+'\0');
     });
@@ -243,6 +243,58 @@ async function checkStudioLayout(label) {
         await checkTypeScale(label+' '+width+' DPR2');
     }
     await metrics(1280,800,1);
+}
+
+
+async function checkFullLoad(url) {
+    const fixture = JSON.parse(await readFile(path.join(evidence,'benchmark/full-load.json'),'utf8'));
+    await send('Page.navigate',{url});
+    await until(el('status')+'?.textContent.includes("帧")');
+    await metrics(1280,800,1);
+    async function measure(match, startTick) {
+        const {playMatch} = await import('./src/wasm_client.js');
+        const {parseReplay} = await import('./src/parser.js');
+        const {ArenaRenderer} = await import('./src/renderer.js');
+        const schema = await (await fetch('../contracts/replay_frame.schema.json')).json();
+        const start = performance.now();
+        const {replay:text} = await playMatch(match);
+        const received = performance.now();
+        const replay = parseReplay(text,schema);
+        const indexed = performance.now();
+        const full = replay.stats.slice(startTick,startTick+300);
+        if (full.length!==300 || full.some(rows=>rows.length!==6 || rows.some(r=>r.alive!==100))) {
+            throw Error('WASM replay does not sustain 600 units for 300 ticks');
+        }
+        const map = document.getElementById('map');
+        const renderer = new ArenaRenderer(map);
+        const timers = [], submits = [];
+        for (let tick=startTick; tick<startTick+60; tick++) {
+            await new Promise(requestAnimationFrame);
+            const before = performance.now();
+            renderer.draw(replay,tick,null);
+            const submitted = performance.now();
+            // Include pending Canvas raster work. Exclude rAF scheduling and replay parsing.
+            renderer.ctx.getImageData(0,0,1,1);
+            timers.push(performance.now()-before);
+            submits.push(submitted-before);
+        }
+        const p95 = values=>values.toSorted((a,b)=>a-b)[Math.ceil(.95*values.length)-1];
+        const data = new TextEncoder().encode(text);
+        const digest = await crypto.subtle.digest('SHA-256',data);
+        return {workerMs:received-start,parseIndexMs:indexed-received,frameCount:timers.length,
+            canvas:[map.width,map.height],dpr:devicePixelRatio,firstFullTick:startTick,
+            meanMs:timers.reduce((a,b)=>a+b,0)/timers.length,p95Ms:p95(timers),
+            submitP95Ms:p95(submits),replayBytes:data.length,
+            sha256:Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')};
+    }
+    const expression = '('+measure.toString()+')('+JSON.stringify(fixture.match)+','+fixture.startTick+')';
+    const {result,exceptionDetails} = await send('Runtime.evaluate',
+        {expression,returnByValue:true,awaitPromise:true},session,120000);
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description||exceptionDetails.text);
+    const measured = result.value;
+    assert.equal(measured.sha256,fixture.sha256);
+    assert(measured.canvas.every(n=>n>1));
+    console.log('600-unit browser benchmark '+JSON.stringify(measured));
 }
 
 async function checkStaticStudio(url) {
@@ -486,6 +538,7 @@ try {
     ({sessionId:session}=await send('Target.attachToTarget',{targetId,flatten:true}));
     await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
     await metrics(1280,800,1);
+    if (process.argv.includes('--long')) await checkFullLoad(url);
     await checkStaticStudio(url);
     await send('Page.navigate',{url:url+'?stats=../fixture/qd/generation_stats.json'});
     await until(el('qd-grid')+'?.children.length===64');

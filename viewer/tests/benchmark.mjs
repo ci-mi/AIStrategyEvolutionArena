@@ -52,3 +52,42 @@ for(const run of [1,2]){
     assert(replay.stats.at(-1).every(row=>row.alive===1 && row.energy===60));
     console.log('Run '+run+': 128x16, 6 factions, 5000 ticks, '+Buffer.byteLength(text)+' bytes, '+elapsed.toFixed(1)+' ms parse+index, SHA256 '+digest);
 }
+
+// The public contract permits 20 initial units per faction. Grow naturally,
+// then require a complete 300-tick window with all six factions at capacity.
+const fullMatch = {
+    seed:'2026',
+    rules_params:{map_width:128, map_height:128, max_ticks:314, initial_units_per_faction:20,
+        max_units_per_faction:100, initial_energy:500, max_energy:500, reproduce_threshold:21,
+        reproduce_cost:20, child_initial_energy:20, upkeep_cost:0, move_cost:0},
+    factions:Array.from({length:6}, (_,i)=>({
+        schema_version:'1.0.0', id:'load_'+i, name:'Load '+i, generation:0, parent_ids:[],
+        rules:[
+            {id:'grow',priority:90,weight:1,conditions:[],action:{type:'REPRODUCE'}},
+            {id:'roam',priority:10,weight:1,conditions:[],action:{type:'MOVE',move_target:'RANDOM_WALK'}}
+        ]
+    }))
+};
+const slots = [];
+for (const gene of fullMatch.factions) {
+    const filename = gene.id+'.json';
+    await writeFile(path.join(evidence,filename),JSON.stringify(gene));
+    slots.push({strategy_path:filename});
+}
+const fullConfig = path.join(evidence,'full-config.json');
+const fullReplay = path.join(evidence,'full-replay.jsonl');
+await writeFile(fullConfig,JSON.stringify({schema_version:'1.0.0',seed:2026,
+    factions:slots,rules_params:fullMatch.rules_params}));
+execFileSync(cli,['--config',fullConfig,'--replay-out',fullReplay],{windowsHide:true});
+const bytes = await readFile(fullReplay);
+const replay = parseReplay(bytes.toString('utf8'),schema);
+const startTick = replay.frames.findIndex(frame=>frame.units.length===600);
+assert(startTick>=0 && startTick+300===replay.frames.length,'300 fully populated ticks required');
+for (const rows of replay.stats.slice(startTick,startTick+300)) {
+    assert.equal(rows.length,6);
+    assert(rows.every(row=>row.alive===100));
+}
+const sha256 = createHash('sha256').update(bytes).digest('hex');
+await writeFile(path.join(evidence,'full-load.json'),JSON.stringify({match:fullMatch,startTick,sha256}));
+console.log('Full load: 6 x 100 units, 128x128, 300 consecutive ticks from '+startTick+
+    ', '+bytes.length+' bytes, SHA256 '+sha256);
