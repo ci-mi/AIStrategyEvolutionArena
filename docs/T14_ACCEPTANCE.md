@@ -18,6 +18,10 @@
 | Chromium `--pages` | 47 个白名单文件。按标准均衡、资源荒漠、高频信号战、大军团混战顺序，种子 42、43、44、45 分别得到 98、10、20、20 帧。大军团包经选择文件和拖放重载，播放推进，回流工坊识别为原预设。HTTP 失败、API 请求和控制台错误均为 0 |
 | 确定性与满载 | 12 个种子的原生与 WASM 回放和摘要逐字节一致。5000 Tick 双跑回放 SHA256 均为 `1f0bb69c82b36329064d249b79499e82c3a2c40ed15cb5c9eec00784bee67d97`。600 单位持续满载 300 Tick，Worker 1306.70 ms，解析建索引 129.20 ms，60 帧绘制均值 11.08 ms、P95 15.10 ms |
 
+功能提交 `3b929f77dda00afacd6670a0ddc32e9a829b40cf` 的 Windows CI、Pages 白名单包构建与部署均成功。CI 重新构建了原生 Release 和 WASM 引擎，并运行了完整浏览器验收。[Windows CI #47598647366](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47598647366) · [Pages #47598647353](https://github.com/ci-mi/AIStrategyEvolutionArena/actions/runs/47598647353)
+
+从公网打开发布页，在 Chromium 中逐套点击“立即试战”，四个种子的帧数与上表逐一相同。大军团包重新载入后播放推进，文件选择、拖放及回流正确。HTTP 失败、`/api/` 请求与控制台错误均为 0。公网 `share_gif.js`、`app.js`、`editor_view.js` 均返回 HTTP 200，规范化为 LF 后与本地逐字一致，`share_gif.js` 的 SHA256 为 `7285b2e728a739a930883f2335a2d9c8d5ddcff4ed62e970538ea3c897adbb0e`。[在线竞技场](https://ci-mi.github.io/AIStrategyEvolutionArena/viewer/)
+
 ## 1. 代码与契约
 
 - Studio 与测试位于 `evolver/studio.py`、`evolver/tests/test_studio.py`。天梯的 JSON 文件采用同目录临时文件、线程锁和原子替换。单局运行与对战包使用同一组冻结策略。
