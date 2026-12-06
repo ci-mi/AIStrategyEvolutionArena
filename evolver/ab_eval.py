@@ -4,7 +4,7 @@ import json
 import math
 import random
 import statistics
-from collections import deque
+from fractions import Fraction
 import os
 import re
 import sys
@@ -13,9 +13,11 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
 from .benchmark import Benchmark, Entrant
-from .cli import execute, shared_arguments
+from .cli import execute, rules_for_options, shared_arguments
 from .common import read_json, write_json, write_text
 from .llm_config import dotenv, load_config
+from .diagnostics import FEATURES, feature_set, rule_usage
+from .presets import PRESETS
 from .tournament import MASK, seeds_for
 from .validator import _keys
 
@@ -23,7 +25,8 @@ ARM_FIELDS = {"id", "label", "mutator", "llm_protocol", "llm_model", "llm_base_u
               "llm_temperature", "llm_slots", "input_cost_per_1m", "output_cost_per_1m"}
 
 
-EVOLUTION_FIELDS = {"population_size", "schedule_mode", "crossover_rate", "map_elites", "strategy_version", "seeds_per_gen"}
+EVOLUTION_FIELDS = {"population_size", "schedule_mode", "crossover_rate", "map_elites", "strategy_version", "seeds_per_gen",
+                    "screening_mode", "preset", "legacy_breeding"}
 ARM_FIELDS |= EVOLUTION_FIELDS
 
 
@@ -86,6 +89,9 @@ def arms_for(args):
                 or type(arm.get("crossover_rate", 0)) not in (int, float) or not 0 <= arm.get("crossover_rate", 0) <= 1
                 or type(arm.get("map_elites", False)) is not bool
                 or arm.get("strategy_version") not in (None, "1.0.0", "2.0.0")
+                or type(arm.get("legacy_breeding", False)) is not bool
+                or arm.get("preset", "standard") not in tuple(PRESETS)
+                or arm.get("screening_mode", "single_stage") not in ("single_stage", "two_stage")
                 or arm.get("schedule_mode") not in (None, "swiss", "sampled", "round_robin")):
             raise ArmError("实验臂演化参数超出范围")
         if mode == "random" and set(arm) - EVOLUTION_FIELDS - {"id", "label", "mutator"}:
@@ -173,52 +179,65 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
-FEATURES = ("state_register", "direction", "condition_groups", "multi_group_or", "guard_follow")
-
-
-def feature_set(rule):
-    groups = rule.get("condition_groups", [])
-    metrics = {c["metric"] for group in [rule["conditions"], *groups] for c in group}
-    flags = (bool(metrics & {"SELF_STATE", "SELF_REG"} or {"set_state", "set_reg"} & rule.keys()),
-             any(m.startswith("NEAREST_") and m.endswith("_DIR") for m in metrics),
-             bool(groups), len(groups) > 1, rule["action"]["type"] in {"GUARD", "FOLLOW"})
-    return {name for name, enabled in zip(FEATURES, flags) if enabled}
-
-
 def feature_audit(root, stats):
-    """Use the training winner only if present and alive at the end of its saved match."""
+    """One observation per surviving generation champion, including the frozen start."""
     counts = {name: dict(rules=0, hits=0) for name in FEATURES}
-    samples = rules = decisions = llm_samples = 0
+    samples = rules = decisions = llm_samples = native = adopted = 0
     llm_ids = set()
-    for gen in stats["generations"][1:]:
+    observations = []
+    for gen in stats["generations"]:
         llm_ids.update(r["strategy_id"] for r in gen["standings"] if r["origin"] == "llm")
-        path = gen["representative_replay"]
-        if not path:
-            continue
         leader = gen["standings"][0]
-        with (root / path).open(encoding="utf8") as stream:
-            factions = json.loads(next(stream))["factions"]
-            slot = next((f["faction_index"] for f in factions if f["strategy_id"] == leader["strategy_id"]), None)
-            if slot is None:
-                continue
-            summary = json.loads(deque(stream, maxlen=1)[0])
-            ranking = next(row for row in summary["rankings"] if row["faction_index"] == slot)
-            if not ranking["alive_units"]:
-                continue
-            hits = ranking["rule_hit_counts"]
+        if leader["avg_alive_units"] <= 0:
+            continue
+        usage = rule_usage(read_json(root / leader["strategy_path"]), leader["rule_hit_counts"])
+        hits = usage["native_hits"]
+        observations.append(dict(generation=gen["generation"], strategy_path=leader["strategy_path"],
+                                 strategy_id=leader["strategy_id"], native_hits=hits))
         samples += 1
+        native += hits > 0
+        adopted += usage["native_rules"] > 0
         llm_samples += leader["strategy_id"] in llm_ids
-        for rule in read_json(root / leader["strategy_path"])["rules"]:
-            rules += 1
-            count = hits.get(rule["id"], 0)
-            decisions += count
-            for name in feature_set(rule):
-                counts[name]["rules"] += 1
-                counts[name]["hits"] += count
+        rules += usage["rules"]
+        decisions += usage["matched_decisions"]
+        for name, values in usage["features"].items():
+            for key, count in values.items():
+                counts[name][key] += count
     for row in counts.values():
         row.update(adoption=row["rules"] / rules if rules else None,
                    hit_share=row["hits"] / decisions if decisions else None)
-    return dict(champion_samples=samples, llm_champion_samples=llm_samples, rules=rules, matched_decisions=decisions, features=counts)
+    return dict(champion_samples=samples, llm_champion_samples=llm_samples, rules=rules,
+                native_adopted_champions=adopted, native_hit_champions=native,
+                native_hit_rate=native/samples if samples else None, observations=observations,
+                matched_decisions=decisions, features=counts)
+
+
+def wilcoxon_p(deltas):
+    """Two-sided signed-rank test with Wilcox zeros and averaged tied ranks."""
+    values = sorted((d for d in deltas if d), key=abs)
+    n = len(values)
+    if not n:
+        return 1.0
+    doubled = []
+    start = 0
+    while start < n:
+        end = start + 1
+        while end < n and abs(values[end]) == abs(values[start]):
+            end += 1
+        doubled.extend([start + 1 + end] * (end - start))
+        start = end
+    positive = sum(rank for rank, d in zip(doubled, values) if d > 0)
+    total = sum(doubled)
+    if n <= 16:
+        sums = [0]
+        for rank in doubled:
+            sums.extend([s + rank for s in sums])
+        return sum(abs(2*s-total) >= abs(2*positive-total) for s in sums) / len(sums)
+    # Rank doubling scales the ordinary half-unit continuity correction to 1.
+    # Var(W+) = sum(midrank**2)/4 automatically accounts for tied ranks.
+    sd = math.sqrt(sum(r*r for r in doubled)) / 2
+    z = max(0, abs(positive - total/2) - 1) / sd
+    return math.erfc(z/math.sqrt(2))
 
 
 def evolution_panel(args):
@@ -267,12 +286,13 @@ def paired_stats(deltas, samples):
     m = wins + losses
     p = min(1., 2 * sum(math.comb(m, i) for i in range(min(wins, losses)+1)) / (2**m))
     conclusion = "无显著差异"
-    if p < .05 and low > 0 and wins > losses:
+    signed_rank = wilcoxon_p(deltas)
+    if signed_rank < .05 and low > 0:
         conclusion = "显著提升"
-    elif p < .05 and high < 0 and losses > wins:
+    elif signed_rank < .05 and high < 0:
         conclusion = "显著退化"
     return dict(n=n, positive=wins, negative=losses, ties=n-m, mean=statistics.fmean(deltas),
-                ci95=[low, high], sign_p=p, conclusion=conclusion)
+                ci95=[low, high], sign_p=p, wilcoxon_p=signed_rank, conclusion=conclusion)
 
 
 def fixed_primary(options, root, stats):
@@ -315,12 +335,28 @@ def panel_result(arm, options, root, settings):
             if ref is None:
                 continue
             # Deliberately rerun coincident finalists and validation winners for equal budgets.
-            bench = Benchmark(options.engine_bin.resolve(), root, stats["config"], settings.holdout_bench_seed,
-                              settings.holdout_bench_seeds, 0, options.workers)
             path = ref["strategy_path"]
-            _, _, metrics = bench.baseline_suites(Entrant.freeze(read_json(root / path), path))
-            result["holdout"][label] = dict(strategy_id=ref["strategy_id"], strategy_path=path, **metrics)
-            holdout_matches += bench.total_matches
+            gene = read_json(root / path)
+            environments = {}
+            for name in settings.eval_presets or [None]:
+                config = stats["config"]
+                if name is not None:
+                    config = dict(config, rules_params=rules_for_options(options, name))
+                bench = Benchmark(options.engine_bin.resolve(), root, config, settings.holdout_bench_seed,
+                                  settings.holdout_bench_seeds, 0, options.workers, audit=True)
+                _, _, score = bench.baseline_suites(Entrant.freeze(gene, path))
+                holdout_matches += bench.total_matches
+                environments[name or options.preset] = score
+                usage = rule_usage(gene, bench.surviving_hits)
+                result.setdefault("holdout_feature_audit", {}).setdefault(label, {})[name or options.preset] = dict(
+                    strategy_id=gene["id"], surviving_games=bench.surviving_games, **usage)
+            if settings.eval_presets:
+                result.setdefault("by_preset", {})[label] = environments
+                wins = sum(r["wins"] for r in environments.values())
+                matches = sum(r["matches"] for r in environments.values())
+                score = dict(wins=wins, matches=matches, win_rate=wins/matches,
+                             avg_score=statistics.fmean(r["avg_score"] for r in environments.values()))
+            result["holdout"][label] = dict(strategy_id=ref["strategy_id"], strategy_path=path, **score)
     result["budget"] = dict(training=stats["summary"]["total_matches"], validation=validation_matches,
                             holdout=holdout_matches)
     result["qd_coverage"] = (read_json(root / "map_elites.json")["summary"]["coverage"]
@@ -331,17 +367,20 @@ def panel_result(arm, options, root, settings):
                             "validation_rejections", "completion_tokens", "first_try_accepts",
                             "retried_accepts", "fallbacks", "proposals_total")}
         result["usage"]["attempts"] = sum(m["attempts"] for gen in stats["generations"] for m in gen["mutations"])
-        result["feature_audit"] = feature_audit(root, stats)
+    result["feature_audit"] = feature_audit(root, stats)
+    result["feature_audit"]["holdout"] = result.pop("holdout_feature_audit", {})
     return result
 
 
 def metrics(row):
     final = row["final_primary"] or {}
     hold = row["holdout"].get("final", {})
-    return dict(primary=final["wins"]/final["matches"] if final else None,
-                holdout=hold["wins"]/hold["matches"] if hold else None,
+    return dict(primary=Fraction(final["wins"],final["matches"]) if final else None,
+                holdout=Fraction(hold["wins"],hold["matches"]) if hold else None,
                 avg_score=final.get("avg_score"), holdout_avg_score=hold.get("avg_score"),
                 qd_coverage=row["qd_coverage"],
+                **{"holdout_" + name: Fraction(r["wins"], r["matches"])
+                   for name, r in row.get("by_preset", {}).get("final", {}).items()},
                 **{k: row[k] if "usage" in row else None for k in
                    ("rejection_rate", "avg_completion_tokens", "total_tokens")})
 
@@ -362,13 +401,21 @@ def panel_markdown(report):
         for key, v in values.items():
             sd = "—" if v["sd"] is None else f"{v['sd']:.6g}"
             lines.append(f"|{arm}|{key}|{v['mean']:.6g}|{sd}|")
-    lines += ["", "|实验臂 − 基线臂|指标|差值 pp|Bootstrap 95% CI (pp)|双侧符号检验 p|结论|",
-              "|---|---|---:|---|---:|---|"]
+    lines += ["", "|实验臂 − 基线臂|指标|差值 pp|Bootstrap 95% CI (pp)|Wilcoxon p|双侧符号检验 p|结论|",
+              "|---|---|---:|---|---:|---:|---|"]
     for pair in report["paired"]:
         for key, stat in pair["metrics"].items():
             lo, hi = stat["ci95"]
             lines.append(f"|{pair['arm']} − {pair['baseline']}|{key}|{100*stat['mean']:+.2f}|"
-                         f"[{100*lo:+.2f}, {100*hi:+.2f}]|{stat['sign_p']:.6g}|{stat['conclusion']}|")
+                         f"[{100*lo:+.2f}, {100*hi:+.2f}]|{stat['wilcoxon_p']:.6g}|{stat['sign_p']:.6g}|{stat['conclusion']}|")
+    lines += ["", "双侧 Wilcoxon p < 0.05 且 Bootstrap 95% CI 同向排除零时判为显著。"]
+    if report.get("eval_presets"):
+        lines += ["", "|种子|臂|冠军|留出环境|独胜 / 对局|", "|---:|---|---|---|---:|"]
+        for run in report["runs"]:
+            for arm in run["arms"]:
+                for label, environments in arm["by_preset"].items():
+                    for name, score in environments.items():
+                        lines.append(f"|{run['evolution_seed']}|{arm['id']}|{label}|{name}|{rate(score)}|")
     llm_rows = [(run["evolution_seed"], r) for run in report["runs"] for r in run["arms"] if "usage" in r]
     if llm_rows:
         lines += ["", "|种子|臂|校验拒绝 / 尝试|成功 / HTTP 请求|均次补全 Token|回退|",
@@ -429,6 +476,8 @@ def run_panel(settings, root, prepared, panel):
                   benchmark_seeds=seeds_for(settings.bench_seed,0,settings.bench_seeds),
                   holdout_seeds=seeds_for(settings.holdout_bench_seed,0,settings.holdout_bench_seeds),
                   runs=runs, aggregates=aggregates, paired=paired)
+    if settings.eval_presets:
+        report["eval_presets"] = settings.eval_presets
     write_json(root / "ab_report.json", report)
     write_text(root / "ab_report.md", panel_markdown(report))
     return 0
@@ -441,6 +490,7 @@ def main(argv=None):
         return 2
     parser = argparse.ArgumentParser(description="同种子多臂评测", allow_abbrev=False)
     shared_arguments(parser)
+    parser.add_argument("--eval-presets", help="逗号分隔的留出环境名称")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--arms-json", type=Path)
     parser.add_argument("--include-random", action="store_true")
@@ -454,6 +504,11 @@ def main(argv=None):
     parser.add_argument("--fixed-budget", action="store_true", help="离线随机臂逐代重新评测冠军并核对实际场数")
     args = parser.parse_args(argv)
     try:
+        if args.eval_presets is not None:
+            args.eval_presets = [name.strip() for name in args.eval_presets.split(",")]
+            if (any(name not in PRESETS for name in args.eval_presets) or
+                    len(set(args.eval_presets)) != len(args.eval_presets) or not args.holdout_bench_seeds):
+                raise ArmError("多场景评测需要互异的有效预设及正数留出种子")
         panel = evolution_panel(args)
         arms = arms_for(args)
         if args.baseline_arm and args.baseline_arm not in [a["id"] for a in arms]:
@@ -484,6 +539,10 @@ def main(argv=None):
             if arm["mutator"] != "random":
                 load_config({}, {**{k.upper(): v for k, v in options.items() if k.startswith("llm_")}, **credentials}, env)
             prepared.append((arm, argparse.Namespace(**options), credentials))
+        # Fail before a paid arm starts if explicit overrides invalidate any environment.
+        for _, options, _ in prepared:
+            for preset in (options.preset, *(args.eval_presets or ())):
+                rules_for_options(options, preset)
         check_holdout(args, prepared, panel)
         with claim_output(root):
             if (args.evolution_seeds is not None or args.holdout_bench_seeds or args.fixed_budget

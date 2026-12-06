@@ -140,7 +140,22 @@ foreach ($mode in 'retry_once','broken_json','always_invalid','duplicate_id','ex
 
 `--arms-json` 中每臂可覆盖 `population_size`、`seeds_per_gen`、`schedule_mode`、`strategy_version`、`map_elites`、`crossover_rate`。离线 `--fixed-budget` 对每代冠军重新执行冻结基准，关闭名人堂，逐臂核对训练、基准和留出实际场次。LLM 模式沿用原有逐代在线基准反馈。`--baseline-arm ID` 指定配对参照，默认首臂。
 
-`ab_report.json` 和 `ab_report.md` 以演化种子为配对单位，记录主基准与留出独胜率、跨种子样本标准差和平均分。每个配对差重采样时等权，固定随机种子 0，按线性插值得到 2.5% 与 97.5% 分位数。双侧精确符号检验剔除平局；全平局时 p=1。只有 p<0.05 且区间同向排除零才判显著。单个种子的样本标准差为空。JSON 保留各臂实际场数、冠军路径和计数。运行配方与实测数据见 [T13 验收记录](../docs/T13_ACCEPTANCE.md)。
+`ab_report.json` 和 `ab_report.md` 以演化种子为配对单位，记录主基准与留出独胜率、跨种子样本标准差和平均分。每个配对差重采样时等权，固定随机种子 0，按线性插值得到 2.5% 与 97.5% 分位数。双侧符号检验和配对 Wilcoxon 检验均剔除零差。Wilcoxon 对相等绝对差取平均秩，至多 16 个非零对时枚举全部符号组合，更多配对使用平局和连续性修正。Wilcoxon p < 0.05 且 Bootstrap 区间同向排除零时判显著。单个种子的样本标准差为空。JSON 保留各臂实际场数、冠军路径和计数。运行配方与实测数据见 [T13 验收记录](../docs/T13_ACCEPTANCE.md)。
+
+## 阶段 15 的赛程和战术环境
+
+`--screening-mode two_stage` 将本代前半数种子分给全员初筛，其余种子的全部桌数由初筛前列复验。32 槽、3 方、2 个种子的 Swiss 每代先开 11 桌，再用第二个种子让前 8 名轮转 11 桌。合并两阶段的计分记录后按原规则排名。每代只有 1 个种子时全员打一轮。默认值为 `single_stage`，两种模式都将种子和实际场数写入代记录。
+
+交叉按父本实际命中次数优先保留规则，生态位供体根据代表的适应度排名及与主父本已占格的距离采样。实验臂可用 `"legacy_breeding":true` 重现 T13 的优先级分带和均匀供体抽取。LLM 和 hybrid 均支持 `--map-elites`。诊断从现有批次回放读取，信号只在发出后的可听窗口判定，终局截断的未决信号单列为 `censored`。
+
+`--preset` 支持 `standard`、`resource_desert`、`high_freq_signal` 和 `large_army`。显式规则值覆盖预设同名字段。Studio 两个任务接口同样接受 `preset`，演化接口另接受 `screening_mode`。多臂实验可逐臂指定训练预设，用共同的留出预设评估泛化。
+
+```powershell
+python -B -m evolver --preset resource_desert --population-size 32 --screening-mode two_stage --seeds-per-gen 2 --map-elites --strategy-version 2.0.0
+python -B -m evolver.ab_eval --include-random --arms-json arms.json --evolution-seeds 2026,2027,2028,2029,2030,2031 --holdout-bench-seeds 32 --eval-presets standard,resource_desert,high_freq_signal,large_army --out-dir evolver/runs/preset-panel
+```
+
+每个环境单独评测末代和验证最佳冠军。报告中的四场景综合独胜率取等权均值。训练特性审计按各代平均存活数为正的冠军计一次，含第 0 代；留出审计按冠军存活的主基准对局累计实际规则命中。单组 OR 可来自无损迁移，独立列出。逐种子结果和复现条件见 [T15 验收记录](../docs/T15_ACCEPTANCE.md)。
 
 ## Studio 持久化天梯
 

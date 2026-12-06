@@ -11,6 +11,7 @@ class MapElites:
         self.cells = {}
         self.generations = []
         self.snapshots = {}
+        self.hits = {}
 
     def update(self, stats, rows, genes, generation):
         for row in rows:
@@ -31,6 +32,8 @@ class MapElites:
                         win_rate=float(quality[1]), elo=row["elo"])
             self.cells[key] = quality, cell
             self.snapshots[key] = genes[slot]
+            self.hits[row["strategy_id"]] = row["rule_hit_counts"]
+        self.hits = {s["id"]: self.hits[s["id"]] for s in self.snapshots.values()}
         ordered = [self.cells[k] for k in sorted(self.cells, key=lambda k: (k[1],k[0]))]
         best = max(ordered, key=lambda pair: pair[0])
         summary = dict(filled_cells=len(ordered), coverage=len(ordered)/64,
@@ -43,6 +46,10 @@ class MapElites:
                    generations=self.generations, summary=dict(total_cells=64, top_elite_id=best[1]["strategy_id"], **summary))
         validator("map_elites").validate(doc)
         write_json(self.root/"map_elites.json",doc)
+
+    def niches(self):
+        return [(x, y, cell["strategy_id"], cell["fitness"])
+                for (x, y), (_, cell) in sorted(self.cells.items())]
 
     def parents(self):
         return [self.snapshots[k] for k in sorted(self.snapshots)]

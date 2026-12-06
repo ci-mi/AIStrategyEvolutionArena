@@ -1,0 +1,384 @@
+{
+  "rationale": "主父代采集循环被打断：move_to_richest_visible 命中391次，却导致19tick饥饿死亡（样本starve_deaths=8），因为它优先追富矿而非脚下即采；opportunistic_harvest 命中339次但优先级78低于追矿，且警戒态 set_state=0 未与矿格联动。s0_g01 的 harvest_current_tile（脚下即采，342次）与 s2_g02 的 harvest_on_spot（463次）证明「脚下有矿立即采」才是经济核心。改动：1) 将 opportunistic_harvest 改为 harvest_current_tile 语义并在采时 set_state=1 进入矿脉警戒态；2) move_to_richest_visible 加条件 CELL_RESOURCE EQ 0，避免脚下有矿却去追矿耗能量；3) 新增矿脉警戒规则：SELF_STATE EQ 1 且邻敌时 GUARD CURRENT_CELL（守卫并反击），脱离矿脉（CELL_RESOURCE EQ 0）时切回状态0 并允许移动；4) 降低 seek_food_when_hungry 权重至4并加邻敌EQ0条件，减少撞敌；5) 新增低能撤离：SELF_ENERGY LT 30 且邻敌时 AWAY_FROM_NEAREST_ENEMY，替代盲目游走。探索方向空格[0,5]：经济-警戒混合格，让状态真实参与决策。",
+  "rules": [
+    {
+      "id": "attack_adjacent_weakest",
+      "priority": 95,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "ATTACK",
+        "attack_target": "LOWEST_ENERGY_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ],
+      "set_state": 1
+    },
+    {
+      "id": "emergency_harvest",
+      "priority": 85,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 45
+          },
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 5
+          }
+        ]
+      ]
+    },
+    {
+      "id": "reproduce_on_surplus",
+      "priority": 80,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "REPRODUCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 110
+          },
+          {
+            "metric": "ADJACENT_FREE_CELLS",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "rally_on_spotted_enemy",
+      "priority": 72,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "BROADCAST",
+        "signal_type": "RALLY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "VISIBLE_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 2
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 55
+          },
+          {
+            "metric": "HEARD_ALLY_SIGNAL_RALLY",
+            "op": "EQ",
+            "value": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "chase_weakest_enemy",
+      "priority": 62,
+      "weight": 6,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_WEAKEST_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "VISIBLE_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 40
+          }
+        ]
+      ]
+    },
+    {
+      "id": "raid_enemy_ore_signal",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ENEMY_SIGNAL",
+        "signal_type": "RICH_ORE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "HEARD_ENEMY_SIGNAL_RICH_ORE",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 50
+          }
+        ]
+      ]
+    },
+    {
+      "id": "join_ally_rally",
+      "priority": 55,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_ALLY_SIGNAL",
+        "signal_type": "RALLY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "HEARD_ALLY_SIGNAL_RALLY",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "GTE",
+            "value": 45
+          }
+        ]
+      ]
+    },
+    {
+      "id": "opportunistic_harvest",
+      "priority": 88,
+      "weight": 16,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "CELL_RESOURCE",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 140
+          }
+        ]
+      ],
+      "set_state": 1
+    },
+    {
+      "id": "seek_food_when_hungry",
+      "priority": 36,
+      "weight": 4,
+      "conditions": [
+        {
+          "metric": "SELF_ENERGY",
+          "op": "LT",
+          "value": 70
+        },
+        {
+          "metric": "NEAREST_RESOURCE_DIST",
+          "op": "LT",
+          "value": 999
+        },
+        {
+          "metric": "ADJACENT_ENEMY_COUNT",
+          "op": "EQ",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_NEAREST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 70
+          },
+          {
+            "metric": "NEAREST_RESOURCE_DIST",
+            "op": "LT",
+            "value": 999
+          },
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "EQ",
+            "value": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "patrol_center",
+      "priority": 20,
+      "weight": 6,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_MAP_CENTER"
+      }
+    },
+    {
+      "id": "patrol_random",
+      "priority": 20,
+      "weight": 4,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "RANDOM_WALK"
+      }
+    },
+    {
+      "id": "guard_adjacent_enemy",
+      "priority": 84,
+      "weight": 8,
+      "conditions": [],
+      "action": {
+        "type": "GUARD",
+        "guard_target": "CURRENT_CELL"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          },
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 60
+          }
+        ]
+      ]
+    },
+    {
+      "id": "move_to_richest_visible",
+      "priority": 58,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "MAX_VISIBLE_RESOURCE",
+          "op": "GTE",
+          "value": 15
+        },
+        {
+          "metric": "CELL_RESOURCE",
+          "op": "EQ",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_RICHEST_RESOURCE"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "MAX_VISIBLE_RESOURCE",
+            "op": "GTE",
+            "value": 15
+          },
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "EQ",
+            "value": 0
+          }
+        ]
+      ],
+      "set_state": 0
+    },
+    {
+      "id": "guard_ore_vein",
+      "priority": 90,
+      "weight": 12,
+      "conditions": [],
+      "action": {
+        "type": "GUARD",
+        "guard_target": "CURRENT_CELL"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_STATE",
+            "op": "EQ",
+            "value": 1
+          },
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "flee_low_energy",
+      "priority": 86,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "AWAY_FROM_NEAREST_ENEMY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "SELF_ENERGY",
+            "op": "LT",
+            "value": 30
+          },
+          {
+            "metric": "ADJACENT_ENEMY_COUNT",
+            "op": "GTE",
+            "value": 1
+          }
+        ]
+      ],
+      "set_state": 0
+    }
+  ],
+  "parent_ids": [
+    "s1_g02"
+  ],
+  "schema_version": "2.0.0",
+  "id": "s1_g03",
+  "generation": 3,
+  "name": "激进掠夺流",
+  "tags": [
+    "baseline",
+    "aggressive",
+    "eavesdropper"
+  ]
+}

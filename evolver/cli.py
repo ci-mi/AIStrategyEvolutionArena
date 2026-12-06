@@ -7,7 +7,9 @@ from pathlib import Path
 from jsonschema import ValidationError
 
 from .benchmark import DEFAULT_BENCHMARK_SEED
-from .common import BASELINES, ROOT, read_json
+from .common import BASELINES, ROOT, read_json, validator
+from .presets import PRESETS, preset_rules
+from .rules_defaults import validate_rules_semantics
 from .engine_loop import run
 from .llm_config import dotenv, load_config
 from .llm_client import OpenAICompatClient, redact
@@ -17,6 +19,8 @@ from .tournament import DEFAULT_ENGINE
 
 
 def shared_arguments(parser):
+    parser.add_argument("--preset", choices=PRESETS, default="standard")
+    parser.add_argument("--screening-mode", choices=("single_stage", "two_stage"), default="single_stage")
     parser.add_argument("--population-size", type=int)
     parser.add_argument("--schedule-mode", choices=("swiss","round_robin","sampled"))
     parser.add_argument("--crossover-rate", type=float)
@@ -71,6 +75,21 @@ def main(argv=None):
     return execute(parser.parse_args(argv))
 
 
+def rules_for_options(args, preset):
+    overrides = read_json(args.rules_json) if args.rules_json else {}
+    for entry in args.rules_param:
+        key, value = entry.split("=", 1)
+        overrides[key] = json.loads(value)
+    params = preset_rules(preset, overrides)
+    error = next(validator("match_config", "rules_params_partial").iter_errors(params), None)
+    if error:
+        raise ValueError(f"rules_params {error.json_path}: {error.message}")
+    errors = validate_rules_semantics(params)
+    if errors:
+        raise ValueError("，".join(errors))
+    return params
+
+
 def execute(args, credentials=None):
     pop = args.population_size if args.population_size is not None else len(args.init_strategies)
     llm = None
@@ -81,10 +100,7 @@ def execute(args, credentials=None):
         if args.mutator != "random":
             options = {k.upper(): v for k, v in vars(args).items() if k.startswith("llm_")}
             llm = load_config(settings, {**options, **(credentials or {})})
-        params = read_json(args.rules_json) if args.rules_json else {}
-        for entry in args.rules_param:
-            key, value = entry.split("=", 1)
-            params[key] = json.loads(value)
+        params = rules_for_options(args, args.preset)
         config = dict(generations=args.generations, population_size=pop,
                       factions_per_match=min(3, pop) if args.factions_per_match is None else args.factions_per_match,
                       seeds_per_generation=args.seeds_per_gen, elite_count=args.elite_count,
@@ -107,6 +123,7 @@ def execute(args, credentials=None):
         stats = run(mutator_mode=args.mutator, llm_model=llm.model if llm else None, config=config, seed=args.evolution_seed, run_id=run_id, root=root,
                     initial_paths=args.init_strategies, engine=args.engine_bin.resolve(), workers=args.workers,
                     bench_seeds=args.bench_seeds, bench_seed=args.bench_seed, hall_size=args.hall_size,
+                    screening_mode=args.screening_mode, legacy_breeding=getattr(args, "legacy_breeding", False),
                     map_elites=args.map_elites, enable_ratings=args.enable_ratings, strategy_version=args.strategy_version,
                     crossover_rate=args.crossover_rate if args.crossover_rate is not None else (0.35 if args.map_elites else 0),
                     save_replays=not args.no_save_replays, preflight=not args.no_engine_validation, strategist=strategist)
@@ -117,14 +134,14 @@ def execute(args, credentials=None):
     s = stats["summary"]
     print(f"完成 {s['completed_generations']} 代 / {s['total_matches']} 场；"
           f"拦截 {s['total_validation_rejections']} 次，回退 {s['total_fallbacks']} 次；"
-          f"最终冠军 {s['final_champion']['strategy_id']}。\n{root.resolve() / 'generation_stats.json'}")
+          f"最终冠军 {s['final_champion']['strategy_id']}。\ngeneration_stats.json")
     if args.bench_seeds:
         best = read_json(root / "benchmark.json")["summary"]["best_by_benchmark"]
         print(f"基准最佳 {best['strategy_id']}（Gen {best['generation']}），主基准胜率 {best['win_rate']:.2%}，"
-              f"95% CI [{best['win_rate_ci95_low']:.2%}, {best['win_rate_ci95_high']:.2%}]。\n{root.resolve() / 'benchmark.json'}")
+              f"95% CI [{best['win_rate_ci95_low']:.2%}, {best['win_rate_ci95_high']:.2%}]。\nbenchmark.json")
     if llm:
         usage = read_json(root / "llm_usage.json")
         print(f"拒绝率 {usage['rejection_rate']:.2%}，均次补全 {usage['avg_completion_tokens']:.2f} Token，"
               f"预计费用 USD {usage['estimated_cost']:.6f}。")
-        print(f"请求 {usage['total_requests']} 次，累计 {usage['total_tokens']} Token。{root.resolve() / 'llm_usage.json'}")
+        print(f"请求 {usage['total_requests']} 次，累计 {usage['total_tokens']} Token。llm_usage.json")
     return 0

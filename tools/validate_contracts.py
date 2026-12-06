@@ -417,10 +417,13 @@ def main() -> int:
         EXAMPLES_DIR / "miner_coop.json",
         EXAMPLES_DIR / "raider_aggro.json",
         EXAMPLES_DIR / "nomad_scout.json",
-        EXAMPLES_DIR / "v2" / "sentinel_fsm.json",
+        *sorted((EXAMPLES_DIR / "v2").glob("*.json")),
         *sorted((EXAMPLES_DIR / "champions").glob("*.json")),
     ]
-    for champion in ("t13_swiss", "t13_llm"):
+    for template in ("sentinel_fsm", "desert_fsm_miner", "signal_squad_guard"):
+        if EXAMPLES_DIR / "v2" / f"{template}.json" not in strategy_examples:
+            all_errors.append(f"Missing v2 example: {template}")
+    for champion in ("t13_swiss", "t13_llm", "t15_qd_best", "t15_qd_second"):
         if EXAMPLES_DIR / "champions" / f"{champion}.json" not in strategy_examples:
             all_errors.append(f"Missing curated champion: {champion}")
     for sfile in strategy_examples:

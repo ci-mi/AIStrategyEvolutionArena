@@ -186,7 +186,7 @@ def test_patch_version_panel_and_audit(tmp_path,monkeypatch):
     for row in report["runs"][0]["arms"]:
         assert row["usage"]["successes"] > 0 and row["usage"]["completion_tokens"] > 0
         audit = row["feature_audit"]
-        assert audit["champion_samples"] == 1 and audit["matched_decisions"] > 0
+        assert audit["champion_samples"] == 2 and audit["matched_decisions"] > 0
         assert all(0 <= f["hit_share"] <= 1 for f in audit["features"].values())
     assert key not in (root/"ab_report.json").read_text(encoding="utf8")
 
@@ -199,14 +199,12 @@ def test_audit_uses_executed_rule_counts_and_checks_survival(tmp_path):
                      {"id":"stay","conditions":[],"action":{"type":"IDLE"}}]}
     (tmp_path/"gene.json").write_text(json.dumps(gene))
     leader = {"strategy_id":"lead","origin":"llm","strategy_path":"gene.json"}
-    generations = [{}]
-    for i, alive in enumerate((0, 1)):
-        replay = f"gen{i}.jsonl"
-        header = {"factions":[{"strategy_id":"lead","faction_index":2}]}
-        summary = {"rankings":[{"faction_index":2,"alive_units":alive,
-                                "rule_hit_counts":{"escort":3,"stay":7,"__fallback_idle__":2}}]}
-        (tmp_path/replay).write_text(json.dumps(header)+"\n"+json.dumps(summary)+"\n")
-        generations.append({"representative_replay":replay,"standings":[leader]})
+    generations = [
+        dict(generation=i, representative_replay=None,
+             standings=[dict(leader, avg_alive_units=alive,
+                             rule_hit_counts={"escort":3,"stay":7,"__fallback_idle__":2})])
+        for i, alive in enumerate((0, 1))
+    ]
     audit = feature_audit(tmp_path, {"generations":generations})
     assert audit["llm_champion_samples"] == audit["champion_samples"] == 1
     assert audit["matched_decisions"] == 10

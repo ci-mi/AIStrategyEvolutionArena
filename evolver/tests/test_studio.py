@@ -103,8 +103,10 @@ def test_static_and_capabilities(studio, tmp_path):
         caps = client.json("/api/capabilities")
         assert caps["engine_available"] and caps["active_job_id"] is None
         assert caps["llm"] == dict(configured=False, model=None, base_url_host=None)
-        assert {s["path"] for s in caps["strategies"]} == set(BASE) | {"contracts/examples/v2/sentinel_fsm.json",
-            "contracts/examples/champions/t13_swiss.json", "contracts/examples/champions/t13_llm.json"}
+        example_root = ROOT / "contracts/examples"
+        strategies = set(BASE) | {p.relative_to(ROOT).as_posix() for folder in ("v2", "champions")
+                                  for p in (example_root / folder).glob("*.json")}
+        assert {s["path"] for s in caps["strategies"]} == strategies
         assert b'miner_coop.json' in client.request("/contracts/examples/")[1]
         for url in ("/.env", "/.git/HEAD", "/.venv/", "/viewer/../.env",
                     "/contracts/%2e%2e/.git/config", "/studio-runs/.env", "/viewer/build/"):
@@ -133,6 +135,7 @@ def test_origin_host_and_sensitive_fields(studio):
 
 
 @pytest.mark.parametrize("url,body", [
+    ("matches", match(preset="unknown")), ("evolutions", evolution(screening_mode="unknown")),
     ("matches", match(seed=True)), ("matches", match(seed=2**64)),
     ("matches", match(rules_params={"map_width": 15})), ("matches", match(rules_params={"max_ticks": 5001})),
     ("matches", match(rules_params={"other": 1})), ("matches", match(strategies=BASE[:1])),
@@ -150,6 +153,21 @@ def test_admission(studio, url, body):
     with studio() as client:
         assert client.json("/api/" + url, body, status=400)["error"]
         assert client.json("/api/jobs")["jobs"] == []
+
+
+def test_preset_in_both_studio_jobs(studio):
+    with studio() as client:
+        job = client.wait(client.json("/api/matches", match(preset="large_army"), status=202))
+        header = json.loads(client.request(job["artifacts"]["replay_url"])[1].splitlines()[0])
+        assert header["rules_params"]["initial_units_per_faction"] == 20
+        assert header["rules_params"]["max_ticks"] == 10
+        body = evolution(preset="resource_desert", screening_mode="two_stage", seeds_per_generation=2,
+                         generations=1, bench_seeds=0)
+        job = client.wait(client.json("/api/evolutions", body, status=202))
+        stats = client.json(job["artifacts"]["stats_url"])
+        assert stats["config"]["rules_params"]["resource_cluster_count"] == 3
+        assert stats["config"]["rules_params"]["max_ticks"] == 10
+        assert "screening_mode" not in stats["config"]
 
 
 def test_real_match_and_history_after_restart(studio):

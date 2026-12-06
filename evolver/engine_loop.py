@@ -114,7 +114,8 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         preflight=True, strategist=None, mutator_mode: str = "random", llm_model: str | None = None,
         created_at: str | None = None, bench_seeds: int = 0,
         bench_seed: int = DEFAULT_BENCHMARK_SEED, hall_size: int = 8,
-        crossover_rate=0.0, map_elites=False, enable_ratings=False, strategy_version=None):
+        crossover_rate=0.0, map_elites=False, enable_ratings=False, strategy_version=None,
+        screening_mode="single_stage", legacy_breeding=False):
     for name, value, maximum in (("bench_seeds", bench_seeds, 500), ("bench_seed", bench_seed, 2**64-1),
                                  ("hall_size", hall_size, 32)):
         if type(value) is not int or not 0 <= value <= maximum:
@@ -200,7 +201,8 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         matches = evaluate(engine, root, paths, [s["id"] for s in population], seeds,
                            config["factions_per_match"], config["rules_params"], workers,
                            root / replay if replay else None, preflight,
-                           diagnostic_slots if mutator_mode != "random" else None, schedule_mode=config.get("schedule_mode"))
+                           diagnostic_slots if mutator_mode != "random" else None, schedule_mode=config.get("schedule_mode"),
+                           screening_mode=screening_mode, elite_count=config["elite_count"])
         if gen == 0 and replay:
             with (root / replay).open(encoding="utf-8") as fp:
                 stats["engine_version"] = json.loads(fp.readline())["engine_version"]
@@ -210,7 +212,7 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
         if archive:
             archive.update(stats, report["standings"], population, gen)
         if mutator_mode != "random":
-            report["diagnostics"] = diagnose(matches, population)
+            report["diagnostics"] = diagnose(matches, population, report["standings"])
         record = dict(generation=gen, seeds=seeds, matches_played=len(matches), representative_replay=replay,
                       standings=report["standings"], mutations=mutations)
         leader = record["standings"][0]
@@ -239,6 +241,11 @@ def run(*, config, seed, run_id, root, initial_paths, engine, workers, save_repl
             strategist.on_generation_evaluated(gen, dict(report, run_id=run_id), benchmark_record)
         if gen + 1 < config["generations"]:
             report = dict(report, rules_params=config["rules_params"], crossover_rate=crossover_rate)
+            if not legacy_breeding and (archive or crossover_rate):
+                report["parent_hits"] = archive.hits.copy() if archive else {}
+                report["parent_hits"].update({r["strategy_id"]: r["rule_hit_counts"] for r in report["standings"]})
+                if archive:
+                    report["niches"] = archive.niches()
             if mutator_mode != "random":
                 report["population_rules"] = {s["id"]: s["rules"] for s in population}
             population, origins, mutations = breed(population, report, strategist, seed, gen + 1,

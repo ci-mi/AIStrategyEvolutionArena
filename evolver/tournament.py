@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .reporter import build_report
 from .diagnostics import replay_diagnostics
 from .common import PALETTE, ROOT, validator, write_json
 
@@ -156,17 +157,23 @@ def run_batch(engine, manifest, workers, count):
 
 
 def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay, preflight=True,
-             diagnostic_slots=None, schedule_mode=None):
+             diagnostic_slots=None, schedule_mode=None, screening_mode="single_stage", elite_count=1):
     size = len(paths)
     mode = schedule_mode or ("swiss" if size > 12 else "round_robin")
     if mode not in {"swiss","round_robin","sampled"} or not 2 <= factions <= min(6,size) or size > 64:
         raise ValueError("invalid schedule mode, factions or population")
+    if screening_mode not in ("single_stage", "two_stage") or not seeds:
+        raise ValueError("invalid screening mode or empty seed panel")
+    split = max(1, len(seeds) // 2) if screening_mode == "two_stage" else len(seeds)
+    opening = seeds[:split]
     with TemporaryDirectory(prefix=".matches-", dir=root) as work:
         scratch = Path(work)
         entries = [{"strategy_path": str((root / path).resolve()), "color_hint": PALETTE[s % len(PALETTE)]}
                    for s, path in enumerate(paths)]
         matches, schedule, validated = [], [], set()
         recording = scratch / "match.jsonl"
+        sampled_slots = set()
+        diagnostic_replays = {}
 
         def match_config(index, seed, slots):
             config = scratch / f"match_{index}_seed_{seed}.json"
@@ -193,6 +200,12 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
                     row = dict(seed=seed,factions=[entries[s] for s in slots])
                     if replay is not None and index == 0:
                         row["replay_out"] = str(recording)
+                        sampled_slots.update(slots)
+                    elif replay is not None and diagnostic_slots is not None and not sampled_slots.issuperset(slots):
+                        sample = scratch / f"sample_{index}.jsonl"
+                        row["replay_out"] = str(sample)
+                        diagnostic_replays[index] = sample
+                        sampled_slots.update(slots)
                     rows.append(row)
                 manifest = scratch / "batch.json"
                 write_json(manifest,dict(schema_version="1.0.0",rules_params=params,matches=rows))
@@ -205,7 +218,7 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
 
         if mode == "swiss":
             points, scores, plays = [0]*size, [0]*size, [0]*size
-            for r, seed in enumerate(seeds):
+            for r, seed in enumerate(opening):
                 start = len(matches)
                 play_round(swiss_round(size,factions,points,scores,plays,seed,r))
                 for game in matches[start:]:
@@ -216,9 +229,24 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
                             points[slot] += factions - row["rank"]
                             scores[slot] += row["score"]
         elif mode == "sampled":
-            play_round(sampled_rounds(size,factions,seeds))
+            play_round(sampled_rounds(size,factions,opening))
         else:
-            play_round((seed,slots,None) for r,seed in enumerate(seeds) for slots in groups(size,factions,r))
+            play_round((seed,slots,None) for r,seed in enumerate(opening) for slots in groups(size,factions,r))
+        if split < len(seeds):
+            # Rank using the same counted appearances and tie breaks as the final report.
+            genes = [json.loads((root / path).read_text(encoding="utf-8")) for path in paths]
+            standings = build_report(0, genes, paths, ["initial"] * size, matches, [])["standings"]
+            top_k = min(size, max(elite_count + 2, 6, size // 4))
+            finalists = [row["lineage_slot"] for row in standings[:top_k]]
+            tables = len(matches) // split
+            def retests():
+                for seed in seeds[split:]:
+                    ring = shuffled(finalists, seed)
+                    for table in range(tables):
+                        start = table * factions
+                        seats = [ring[(start + j) % top_k] for j in range(factions)]
+                        yield seed, tuple(shuffled(seats, seed ^ table)), None
+            play_round(retests())
         if replay is not None:
             check_replay(recording,matches[0].summary,[ids[s] for s in matches[0].slots])
             replay.parent.mkdir(exist_ok=True)
@@ -227,14 +255,11 @@ def evaluate(engine, root, paths, ids, seeds, factions, params, workers, replay,
             first = matches[0]
             first.diagnostics = replay_diagnostics(replay, first.summary["total_ticks"])
             missing = set(diagnostic_slots(matches)) - set(first.slots) if len(first.slots) < len(paths) else set()
-            for index, match in enumerate(matches):
+            for index, sample in diagnostic_replays.items():
+                match = matches[index]
                 if missing.intersection(match.slots):
-                    sample = scratch / "sample.jsonl"
-                    config = match_config(index, schedule[index][0], match.slots)
-                    invoke(engine, config, "--replay-out", sample, "--summary-out", scratch / "sample-summary.json")
                     match.diagnostics = replay_diagnostics(sample, match.summary["total_ticks"])
                     missing.difference_update(match.slots)
-                    sample.unlink()
                 if not missing:
                     break
         return matches

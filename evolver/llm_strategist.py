@@ -16,6 +16,16 @@ def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def tactical_focus(p):
+    if p["upkeep_cost"] >= 2 and p["resource_cluster_count"] <= 3:
+        return "资源荒漠中远距离逐矿容易耗尽能量。优先利用脚下矿脉，按能量滞回切换采集与撤离。"
+    if p["broadcast_cost"] == 0 and p["signal_radius"] >= 20:
+        return "免费广域广播也会暴露矿点。用状态限制重复广播，听到己方召集后再派护卫靠近。"
+    if p["initial_units_per_faction"] >= 15:
+        return "大军团出生密集，通路与矿点容易拥堵。让分散的小队优先占矿，避免全员跟随同一友军。"
+    return "均衡地图上优先保住采集与繁殖循环。让邻敌守卫或低能撤离接替盲目游走。"
+
+
 def system_prompt(rules_params=None, protocol="patch", version="1.0.0"):
     p = resolved_rules_params(rules_params)
     defs = schema("strategy")["$defs"]
@@ -47,7 +57,18 @@ def system_prompt(rules_params=None, protocol="patch", version="1.0.0"):
         ] if protocol == "patch" else ["输出一个完整策略 JSON，保留未修改的规则。"]),
         *(["2.0.0：conditions 全真且至少一个可选 OR 组全真。每组 1..8 个条件，1..4 组。"
            "modify 可更新 condition_groups/set_state/set_reg。仅中选规则写 state 0..7 和 reg -100..1000。"
-           "方向 -1 无目标、0 同格、1 北、2 东、3 南、4 西。FOLLOW 靠近友军，GUARD 守卫锚点并反击。"] if v2 else []),
+           "方向 -1 无目标、0 同格、1 北、2 东、3 南、4 西。FOLLOW 靠近友军，GUARD 守卫锚点并反击。",
+           "为本次提案选择可在高频实战分支触发的原生战术，保留有效采集和繁殖规则。"
+           "例如在矿格采集时 set_state=1，SELF_STATE EQ 1 且邻敌时 GUARD CURRENT_CELL，"
+           "脱离矿脉时切回状态0；以 NEAREST_RESOURCE_DIR EQ 0 识别脚下矿脉。"
+           "需驰援时 FOLLOW LOWEST_ENERGY_ALLY；两组 OR 可分别检测 HELP 和 RALLY。"
+           "优先完善已命中的主规则，让状态、方位或协同行动实际参与决策。", tactical_focus(p)] if v2 else []),
+        *(["补丁根对象默认只写 rationale 和 operations。照这个完整形状输出，rule_id 换成主父代现有 ID："
+           '{"rationale":"使采集后的下个决策进入警戒态","operations":[{"op":"modify","rule_id":"mine","set_state":1}]}'
+           "根对象禁止 type、response_format、schema_version、id、generation、parent_ids。"
+           "省略 inspired_by，由 Python 记录主父本。若确需标记借鉴，inspired_by 必须是字符串数组，"
+           "每个 ID 必须逐字来自「可借鉴精英」，排行或对手列表中的其他 ID 无效。"]
+          if v2 and protocol == "patch" else []),
         *enums, "action 仅接受以下字段组合（? 为可选，additionalProperties:false）", *actions])
 
 
@@ -80,6 +101,13 @@ def messages_for(ctx, protocol="patch", memory="", benchmark=None):
         "战局诊断=" + compact(diagnostic), threat,
         "跨代经验（最近5代）=" + memory,
     ]
+    if ctx.report.get("niches"):
+        cells = ctx.report["niches"]
+        filled = {(x, y) for x, y, _, _ in cells}
+        adjacent = sorted({(x+dx, y+dy) for x, y in filled for dx, dy in ((1,0),(-1,0),(0,1),(0,-1))
+                           if 0 <= x+dx < 8 and 0 <= y+dy < 8} - filled)
+        lines.append("MAP-Elites 战斗/经济格与代表均分=" + compact([[x,y,s,round(f,1)] for x,y,s,f in cells]))
+        lines.append("邻近空格=" + compact(adjacent[:12]) + "；保持主战力，选择一个空格并说明探索方向。")
     nemesis = diagnostic.get("nemesis")
     rule_sets = ctx.report.get("population_rules", {})
     opponents = {e["id"]: e["rules"] for e in elites}

@@ -1,6 +1,7 @@
 """Fixed-seed champion evaluation, independent of the within-generation standings."""
 import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 from itertools import combinations
@@ -89,8 +90,11 @@ class HallMember:
 
 
 class Benchmark:
-    def __init__(self, engine, root, config, bench_seed, bench_seeds, hall_size, workers, preflight=True):
+    def __init__(self, engine, root, config, bench_seed, bench_seeds, hall_size, workers, preflight=True, audit=False):
         self.preflight = preflight
+        self.audit = audit
+        self.surviving_hits = Counter()
+        self.surviving_games = 0
         self.engine, self.root, self.workers = engine, root, workers
         self.seed, self.seeds = bench_seed, seeds_for(bench_seed, 0, bench_seeds)
         self.params = dict(config["rules_params"])
@@ -122,6 +126,10 @@ class Benchmark:
         for match in matches:
             summary = match.summary
             row = next(r for r in summary["rankings"] if r["faction_index"] == 0)
+            if self.audit and row["alive_units"] > 0 and mode == (
+                    "ffa_baselines" if self.factions >= 3 else "duel_baselines"):
+                self.surviving_games += 1
+                self.surviving_hits.update(row["rule_hit_counts"])
             won = summary["winner_faction"] == 0
             tied = summary["winner_faction"] is None and row["rank"] == 1
             totals.add(Totals(int(won), int(tied), int(not (won or tied)), row["score"], row["rank"]))

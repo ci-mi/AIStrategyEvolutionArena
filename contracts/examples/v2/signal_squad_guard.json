@@ -1,0 +1,163 @@
+{
+  "schema_version": "2.0.0",
+  "id": "signal_squad_guard",
+  "name": "广播编队护卫",
+  "generation": 0,
+  "parent_ids": [],
+  "rationale": "发现敌情时广播求援，邻近单位沿信号护矿或跟随友军集结，用状态限制重复呼叫。",
+  "tags": [
+    "signal",
+    "squad"
+  ],
+  "rules": [
+    {
+      "id": "defend",
+      "priority": 98,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "ADJACENT_ENEMY_COUNT",
+          "op": "GT",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "GUARD",
+        "guard_target": "CURRENT_CELL"
+      }
+    },
+    {
+      "id": "help",
+      "priority": 94,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "NEAREST_ENEMY_DIR",
+          "op": "GT",
+          "value": 0
+        },
+        {
+          "metric": "SELF_STATE",
+          "op": "EQ",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "BROADCAST",
+        "signal_type": "HELP"
+      },
+      "set_state": 1
+    },
+    {
+      "id": "respond",
+      "priority": 91,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "NEAREST_SIGNAL_DIR",
+          "op": "GTE",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "GUARD",
+        "guard_target": "ALLY_SIGNAL",
+        "signal_type": "HELP"
+      }
+    },
+    {
+      "id": "expand",
+      "priority": 88,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "REPRODUCE"
+      }
+    },
+    {
+      "id": "mine",
+      "priority": 80,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      },
+      "set_state": 0
+    },
+    {
+      "id": "rally",
+      "priority": 75,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "SELF_STATE",
+          "op": "EQ",
+          "value": 0
+        },
+        {
+          "metric": "VISIBLE_ALLY_COUNT",
+          "op": "EQ",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "BROADCAST",
+        "signal_type": "RALLY"
+      },
+      "set_state": 1
+    },
+    {
+      "id": "regroup",
+      "priority": 70,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "NEAREST_ALLY_DIST",
+          "op": "GT",
+          "value": 1
+        }
+      ],
+      "action": {
+        "type": "FOLLOW",
+        "follow_target": "NEAREST_ALLY"
+      },
+      "condition_groups": [
+        [
+          {
+            "metric": "HEARD_ALLY_SIGNAL_RALLY",
+            "op": "GT",
+            "value": 0
+          }
+        ],
+        [
+          {
+            "metric": "NEAREST_ENEMY_DIR",
+            "op": "GT",
+            "value": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "seek",
+      "priority": 50,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_NEAREST_RESOURCE"
+      },
+      "set_state": 0
+    },
+    {
+      "id": "scout",
+      "priority": 5,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "RANDOM_WALK"
+      }
+    }
+  ]
+}

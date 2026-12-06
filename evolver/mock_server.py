@@ -15,12 +15,26 @@ def proposal(payload):
     rule = child["rules"][0]
     rule["weight"] = rule["weight"] % 100 + 1
     changes = {"weight": rule["weight"]}
+    operations = [{"op": "modify", "rule_id": rule["id"], **changes}]
     if child["schema_version"] == "2.0.0":
-        changes["set_reg"] = (rule.get("set_reg", 0) + 1) % 1001
+        changes.update(set_reg=(rule.get("set_reg", 0) + 1) % 1001, set_state=1,
+                       conditions=[dict(metric="NEAREST_ENEMY_DIR", op="GT", value=0)],
+                       action=dict(type="GUARD", guard_target="CURRENT_CELL"))
         rule.update(changes)
+        operations[0].update(changes)
+        escort = dict(conditions=[dict(metric="SELF_STATE", op="EQ", value=1)],
+                      action=dict(type="FOLLOW", follow_target="NEAREST_ALLY"))
+        if len(child["rules"]) > 1:
+            second = child["rules"][1]
+            second.update(escort)
+            operations.append(dict(op="modify", rule_id=second["id"], **escort))
+        else:
+            extra = dict(id="escort" if rule["id"] != "escort" else "escort_2",
+                         priority=60, weight=1, **escort)
+            operations.append(dict(op="add", rule=extra))
+            child["rules"].append(extra)
     if "协议=patch" in lines:
-        return {"rationale": child["rationale"], "operations": [
-            {"op": "modify", "rule_id": rule["id"], **changes}]}
+        return {"rationale": child["rationale"], "operations": operations}
     return child
 
 

@@ -1,0 +1,156 @@
+{
+  "schema_version": "2.0.0",
+  "id": "desert_fsm_miner",
+  "name": "荒漠矿脉轮守",
+  "generation": 0,
+  "parent_ids": [],
+  "rationale": "低能矿工在矿脉补给，充能后进入守矿态；附近有敌且能量低时撤离，重新找到矿格后恢复采集。",
+  "tags": [
+    "fsm",
+    "desert"
+  ],
+  "rules": [
+    {
+      "id": "evade",
+      "priority": 98,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "SELF_ENERGY",
+          "op": "LTE",
+          "value": 35
+        },
+        {
+          "metric": "NEAREST_ENEMY_DIST",
+          "op": "LTE",
+          "value": 2
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "AWAY_FROM_NEAREST_ENEMY"
+      },
+      "set_state": 2
+    },
+    {
+      "id": "return_to_ore",
+      "priority": 94,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "SELF_STATE",
+          "op": "EQ",
+          "value": 2
+        },
+        {
+          "metric": "NEAREST_RESOURCE_DIR",
+          "op": "GT",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_NEAREST_RESOURCE"
+      },
+      "set_state": 0
+    },
+    {
+      "id": "recover",
+      "priority": 92,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "SELF_ENERGY",
+          "op": "LTE",
+          "value": 65
+        }
+      ],
+      "action": {
+        "type": "HARVEST"
+      },
+      "set_state": 0
+    },
+    {
+      "id": "expand",
+      "priority": 90,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "REPRODUCE"
+      },
+      "set_state": 0
+    },
+    {
+      "id": "hold_vein",
+      "priority": 85,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "SELF_STATE",
+          "op": "EQ",
+          "value": 1
+        },
+        {
+          "metric": "ADJACENT_ENEMY_COUNT",
+          "op": "GT",
+          "value": 0
+        }
+      ],
+      "action": {
+        "type": "GUARD",
+        "guard_target": "NEAREST_RESOURCE"
+      }
+    },
+    {
+      "id": "stock_up",
+      "priority": 82,
+      "weight": 10,
+      "conditions": [
+        {
+          "metric": "SELF_STATE",
+          "op": "EQ",
+          "value": 0
+        },
+        {
+          "metric": "SELF_ENERGY",
+          "op": "GTE",
+          "value": 75
+        }
+      ],
+      "action": {
+        "type": "HARVEST"
+      },
+      "set_state": 1
+    },
+    {
+      "id": "mine",
+      "priority": 75,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "HARVEST"
+      }
+    },
+    {
+      "id": "seek",
+      "priority": 60,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "TOWARD_NEAREST_RESOURCE"
+      },
+      "set_state": 0
+    },
+    {
+      "id": "scout",
+      "priority": 5,
+      "weight": 10,
+      "conditions": [],
+      "action": {
+        "type": "MOVE",
+        "move_target": "RANDOM_WALK"
+      }
+    }
+  ]
+}

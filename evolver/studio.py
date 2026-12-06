@@ -26,6 +26,7 @@ from uuid import uuid4
 
 from .benchmark import DEFAULT_BENCHMARK_SEED
 from .common import BASELINES, ROOT, read_json, schema, validator, write_json
+from .presets import PRESETS, preset_rules
 from .rules_defaults import validate_rules_semantics
 from .llm_client import redact
 from .llm_config import dotenv, load_config
@@ -359,7 +360,7 @@ class StudioJobManager:
 
     def _strategies(self):
         examples = ROOT / "contracts/examples"
-        paths = [(p, examples, "baseline") for p in dict.fromkeys((*BASELINES, examples/"v2/sentinel_fsm.json", *sorted(examples.glob("*.json"))))]
+        paths = [(p, examples, "baseline") for p in dict.fromkeys((*BASELINES, *sorted((examples/"v2").glob("*.json")), *sorted(examples.glob("*.json"))))]
         paths.extend((p, examples, "champion") for p in sorted((examples/"champions").glob("*.json")))
         # os.walk does not follow symlinks. Prune reparse points and hidden trees explicitly on Windows.
         for folder, directories, files in os.walk(self.runs_dir):
@@ -592,14 +593,18 @@ class StudioJobManager:
             allowed = ({"mutator", "strategies", "generations", "seeds_per_generation", "evolution_seed", "elite_count",
                         "bench_seeds", "bench_seed", "hall_size", "factions_per_match", "run_id", "rules_params",
                         "llm_base_url", "llm_model", "llm_protocol", "llm_slots", "population_size",
-                        "schedule_mode","crossover_rate","map_elites","enable_ratings","strategy_version"} if evolution
-                       else {"strategies", "seed", "rules_params"})
+                        "schedule_mode","screening_mode","preset","crossover_rate","map_elites","enable_ratings","strategy_version"} if evolution
+                       else {"strategies", "seed", "rules_params", "preset"})
             require(set(body) <= allowed, "请求包含不支持的字段")
             encoded = json.dumps(body, ensure_ascii=False)
             require(self.clean(encoded) == encoded, "请勿在参数中包含本机凭据")
             seed_key = "evolution_seed" if evolution else "seed"
             seed = integer(body.get(seed_key), 0, 2**64 - 1, seed_key)
-            rules = rules_for(body.get("rules_params", {}))
+            preset = body.get("preset", "standard")
+            require(isinstance(preset, str) and preset in PRESETS, "未知战术预设")
+            overrides = body.get("rules_params", {})
+            require(isinstance(overrides, dict), "规则参数必须是对象")
+            rules = rules_for(preset_rules(preset, overrides))
             catalog = self._strategies()
             defaults = [p.relative_to(ROOT).as_posix() for p in BASELINES]
             refs = body.get("strategies", defaults if evolution else None)
@@ -631,6 +636,7 @@ class StudioJobManager:
                         "--factions-per-match", str(factions), "--evolution-seed", str(seed), "--init-strategies", *paths]
                 argv.extend(["--population-size", str(population)])
                 for field, values in (("schedule_mode",("round_robin","swiss","sampled")),
+                                      ("screening_mode", ("single_stage", "two_stage")),
                                       ("strategy_version",("1.0.0","2.0.0"))):
                     if field in body:
                         require(body[field] in values, f"{field} 无效")

@@ -78,6 +78,23 @@ def available_id(stem, unavailable):
     return sid
 
 
+def select_donor(context, donors):
+    niches = context.report.get("niches", [])
+    candidates = {s["id"]: s for s in donors}
+    occupied = [cell for cell in niches if cell[2] in candidates]
+    if not occupied:
+        return context.rng.choice(donors)
+    origins = [(x, y) for x, y, sid, _ in niches if sid == context.parent["id"]]
+    ranked = sorted(occupied, key=lambda cell: cell[3])
+    weights = [rank * (1 + min((abs(x-a) + abs(y-b) for a, b in origins), default=0))
+               for rank, (x, y, _, _) in enumerate(ranked, 1)]
+    draw = context.rng.randrange(sum(weights))
+    for cell, weight in zip(ranked, weights):
+        draw -= weight
+        if draw < 0:
+            return candidates[cell[2]]
+
+
 class RandomMutator(BaseStrategist):
     def propose(self, context):
         parent, rng = context.parent, context.rng
@@ -87,9 +104,13 @@ class RandomMutator(BaseStrategist):
         if rate and rng.random() < rate:
             donors = [s for s in context.elite_pool if s["id"] != parent["id"] and s["rules"] != parent["rules"]]
             if donors:
-                donor = rng.choice(donors)
-                child = crossover(parent, donor)
-                rationale = f"组合 {parent['id']} 的高优先级规则与 {donor['id']} 的中低优先级规则"
+                donor = select_donor(context, donors)
+                hits = context.report.get("parent_hits", {})
+                child = crossover(parent, donor, hits.get(parent["id"]), hits.get(donor["id"]))
+                if hits:
+                    rationale = f"按实战命中保留 {parent['id']} 与 {donor['id']} 的核心规则"
+                else:
+                    rationale = f"组合 {parent['id']} 的高优先级规则与 {donor['id']} 的中低优先级规则"
                 stem = f"s{context.lineage_slot}_g{context.next_generation:02d}"
                 child.update(id=available_id(stem, context.unavailable_ids | set(child["parent_ids"])),
                              generation=context.next_generation, rationale=rationale)
@@ -124,7 +145,8 @@ class RandomMutator(BaseStrategist):
                     rule = {"id": _unused_id(taken), "priority": rng.randrange(101),
                             "weight": rng.randint(1, 100), "conditions": [], "action": _action(rng, v2=v2)}
                 else:
-                    elite = rng.choice([e for e in context.elite_pool if v2 or e["schema_version"] == "1.0.0"])
+                    pool = [e for e in context.elite_pool if v2 or e["schema_version"] == "1.0.0"]
+                    elite = select_donor(context, pool)
                     rule = deepcopy(rng.choice(elite["rules"]))
                     if rule["id"] in taken:
                         rule["id"] = _unused_id(taken)
