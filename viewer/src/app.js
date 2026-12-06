@@ -1,6 +1,6 @@
 import {initWorkshop} from './editor_view.js';
 import {playMatch} from './wasm_client.js';
-import {encodeMatch,decodeMatch,encodeGif,download,arenaPackage,readArenaPackage} from './share_gif.js';
+import {copyMatchLink,decodeMatch,encodeGif,download,arenaPackage,readArenaPackage} from './share_gif.js';
 import {studioView} from './studio_view.js';
 import {optionalArtifacts,hasDirectoryIndex} from './optional_artifacts.js';
 import {parseStats,parseABReport} from './stats_parser.js';
@@ -581,11 +581,8 @@ $('close-export').onclick=()=>$('export-dialog').close();
 $('jsonl-export').onclick=()=>download(new Blob([replayText],{type:'application/x-ndjson'}),'replay.jsonl');
 $('share-match').onclick=async()=>{
     try {
-        const url=new URL(location.href);url.search='';url.hash='match='+await encodeMatch(replayMatch);
-        const field=$('share-url');field.hidden=false;field.value=url.href;field.select();
-        await navigator.clipboard.writeText(url.href);
-        $('export-note').textContent='已复制分享链接';
-    } catch(e) {$('export-note').textContent=$('share-url').hidden?e.message:'请复制已选中的分享链接';}
+        $('export-note').textContent=await copyMatchLink(replayMatch,$('share-url'));
+    } catch(e) {$('export-note').textContent=e.message;}
 };
 $('gif-export').onclick=()=>{
     const first=$('gif-start').valueAsNumber,last=$('gif-end').valueAsNumber,fps=$('gif-fps').valueAsNumber;

@@ -47,6 +47,48 @@ test('两份基线各扩至 15 条规则，v2 的完整分享链接缩减至少 
     }
 });
 
+
+test('全部规则字段按契约接受边界并拒绝越界、错误类型和未知字段',async()=>{
+    const schema=JSON.parse(await readFile(new URL('../../contracts/match_config.schema.json',import.meta.url)));
+    const fields=schema.$defs.rules_params_partial.properties;
+    assert.deepEqual(Object.keys(DEFAULT_RULES_PARAMS).sort(),Object.keys(fields).sort());
+    const match={seed:'42',factions:[{},{}],rules_params:{}};
+    // Keep both ends of the tested field compatible with the other effective rules.
+    const compatible={initial_units_per_faction:1,max_units_per_faction:100,initial_energy:10,
+        max_energy:1000,child_initial_energy:1,reproduce_cost:500};
+    for(const [key,field] of Object.entries(fields)) {
+        const pack=value=>arenaPackage({...match,rules_params:{...compatible,[key]:value}});
+        const valid=field.type==='boolean'?[false,true]:[field.minimum,field.maximum];
+        const invalid=field.type==='boolean'?[0,'true',null]:
+            [field.minimum-1,field.maximum+1,field.minimum+0.5,String(field.minimum),true,null,Number.MAX_SAFE_INTEGER+1];
+        for(const value of valid) assert.doesNotThrow(()=>pack(value),key);
+        for(const value of invalid) assert.throws(()=>pack(value),new RegExp(key));
+    }
+    for(const key of ['unknown','constructor','__proto__'])
+        assert.throws(()=>arenaPackage({...match,rules_params:{[key]:0}}),new RegExp(key));
+});
+
+test('包读写与 v1/v2 分享都拒绝越界及合并默认值后的四种冲突',async()=>{
+    const match={seed:'42',rules_params:{},factions:[{},{}]};
+    const zip=data=>gzipSync(JSON.stringify(data)).toString('base64url');
+    const wire=JSON.parse(gunzipSync(Buffer.from(await encodeMatch(match),'base64url')));
+    const keys=Object.keys(DEFAULT_RULES_PARAMS);
+    for(const [rules_params,field] of [
+        [{initial_units_per_faction:21},'initial_units_per_faction'], [{map_width:999},'map_width'],
+        [{initial_units_per_faction:4,max_units_per_faction:3},'initial_units_per_faction'],
+        [{max_units_per_faction:5},'initial_units_per_faction'], [{max_energy:50},'initial_energy'],
+        [{reproduce_cost:44},'child_initial_energy'], [{initial_energy:20,max_energy:40},'child_initial_energy']
+    ]) {
+        const input={...match,rules_params}, error=new RegExp(field);
+        assert.throws(()=>arenaPackage(input),error);
+        assert.throws(()=>readArenaPackage(JSON.stringify({...input,spec_version:wire.spec})),error);
+        await assert.rejects(encodeMatch(input),error);
+        await assert.rejects(decodeMatch(zip(input)),error);
+        const overrides=Object.entries(rules_params).map(([key,value])=>[keys.indexOf(key),value]);
+        await assert.rejects(decodeMatch(zip({...wire,p:[0,...overrides]})),error);
+    }
+});
+
 test('同时更新整数百分位 Elo，平局保持原分',()=>{
     assert.deepEqual(updateElo([150000,150000],[1,2]),[151600,148400]);
     assert.deepEqual(updateElo([150000,150000,150000],[1,1,1]),[150000,150000,150000]);

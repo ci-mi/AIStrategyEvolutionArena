@@ -14,6 +14,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const pages=process.argv.includes('--pages');
 const sitePrefix='/arena-preview/';
+const legionRules={map_width:64,map_height:64,initial_units_per_faction:20,max_units_per_faction:80,max_ticks:800};
 const siteFiles=new Set(), siteFailures=[];
 let siteDirectory;
 async function assemblePages(directory) {
@@ -104,7 +105,7 @@ const server=createServer(async(req,res)=>{
     const permitted=/^viewer\/(?:index\.html|[\w-]+\.css|src\/[\w-]+\.js)$/.test(name)
         || /^viewer\/wasm\/arena_sim\.(js|wasm)$/.test(name)
         || /^contracts\/examples\/(miner_coop|nomad_scout|raider_aggro|v2\/sentinel_fsm|champions\/t13_(?:swiss|llm))\.json$/.test(name)
-        || ['contracts/strategy.schema.json','contracts/map_elites.schema.json',realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
+        || ['contracts/strategy.schema.json','contracts/match_config.schema.json','contracts/map_elites.schema.json',realPath,examplePath,sampleStats,'contracts/replay_frame.schema.json','contracts/generation_stats.schema.json','contracts/benchmark_report.schema.json'].includes(name)
         || /^fixture\/(?:qd\/|ab\/(?:[\w-]+\/)?)?(?:(?:generation_stats|benchmark|map_elites|ab_report|llm_usage|lineage_memory)\.json|gen_\d+\/strategies\/slot_\d+\.json|replays\/gen_\d+\.jsonl)$/.test(name);
     if (name==='fixture/llm_usage.json') {
         usageRequests++;
@@ -134,6 +135,10 @@ function receiveBrowserData(chunk) {
         const m=JSON.parse(buffer.subarray(0,end).toString());
         buffer=buffer.subarray(end+1);
         if (m.id && pending.has(m.id)) {pending.get(m.id)(m);pending.delete(m.id);}
+        if (pages && m.method==='Network.requestWillBeSent' && new URL(m.params.request.url).pathname.startsWith('/api/'))
+            staticApiRequests.push(m.params.request.url);
+        if (pages && m.method==='Network.responseReceived' && m.params.response.status>=400)
+            siteFailures.push(m.params.response.url);
         if (m.method==='Network.requestWillBeSent' && studioOrigin) {
             const req=m.params.request;
             if (req.method==='POST' && req.url===studioOrigin+'/api/evolutions')
@@ -537,6 +542,8 @@ async function checkLiveStudio() {
     await click('studio-mode');
     const zeroRun='browser_zero_crossover';
     await setField('evo','run_id',zeroRun);
+    await setField('evo','tactics','大军团混战');
+    await setField('evo','max_ticks',25);
     await setField('evo','generations',1);
     await setField('evo','bench_seeds',0);
     await setField('evo','crossover_rate',0);
@@ -547,6 +554,10 @@ async function checkLiveStudio() {
     const explicit=evolutionRequests.find(r=>r.run_id===zeroRun);
     assert.equal(explicit.map_elites,true);
     assert.equal(explicit.crossover_rate,0);
+    assert.deepEqual(explicit.rules_params,{...legionRules,max_ticks:25});
+    const legionStats=JSON.parse(await readFile(path.join(runsDir,zeroRun,'generation_stats.json'),'utf8'));
+    assert.equal(legionStats.summary.completed_generations,1);
+    assert.deepEqual(legionStats.config.rules_params,explicit.rules_params);
     await click('studio-analyze');await until('document.querySelector("#qd-grid button:enabled")!==null');
     await evaluate('document.querySelector("#qd-grid button:enabled").click()');
     await evaluate('document.querySelector("#qd-elite button").click()');
@@ -560,6 +571,23 @@ async function checkLiveStudio() {
     await click('ladder-run');await until(el('ladder-board')+'.rows.length===2',45000);
     await send('Page.navigate',{url:studioURL+'?mode=workshop'});await until(el('work-message')+'?.textContent.includes("校验通过")');
     await click('ladder-tab');await until(el('ladder-board')+'.rows.length===2');
+    await click('studio-mode');
+    await setField('match','tactics','大军团混战');
+    await setField('match','max_ticks',40);
+    await setField('match','seed','2026');
+    await click('run-match');
+    await until(el('replay-mode')+'.getAttribute("aria-pressed")==="true" && '+el('seed')+'.textContent==="2026" && Number('+el('tick')+'.textContent)>0',60000);
+    assert.equal(await content('dimensions'),'64 × 64');
+    const legionReplay=studioResponses.find(r=>r.path.startsWith('/studio-runs/studio_matches/') &&
+        r.path.endsWith('/replay.jsonl') && r.path!==matchReplay.path && r.status===200);
+    assert(legionReplay,'browser loaded the large-army native replay');
+    const nativeLines=(await readFile(path.join(runsDir,legionReplay.path.slice('/studio-runs/'.length)),'utf8')).trimEnd().split('\n');
+    const nativeHeader=JSON.parse(nativeLines[0]), nativeSummary=JSON.parse(nativeLines.at(-1));
+    assert.equal(nativeHeader.seed,2026);
+    for(const [key,value] of Object.entries({...legionRules,max_ticks:40})) assert.equal(nativeHeader.rules_params[key],value,key);
+    assert.equal(nativeSummary.record_type,'summary');
+    assert.equal(nativeSummary.total_ticks,nativeLines.length-2);
+    console.log('Large-army Studio match and evolution completed: 64x64, initial=20, cap=80');
     console.log('Studio match package, presets, strategy and MAP-Elites registration, idempotent legacy merge and saved placement passed');
     for (const [route,status] of [['/api/capabilities',200],['/api/jobs',200],['/api/matches',202],['/api/evolutions',202]]) {
         assert(studioResponses.some(r=>r.path===route && r.status===status),route);
@@ -586,21 +614,46 @@ async function closeTestServices() {
 
 async function verifyPages(url) {
     await send('Page.navigate',{url});
-    await until(el('status')+'?.textContent.includes("契约示例回放")');
+    await until(el('status')+'?.textContent.includes("契约示例回放")',30000);
     await click('sample-stats');await until(el('stats-content')+' && !'+el('stats-content')+'.hidden');
     await click('workshop-mode');await until(el('work-message')+'?.textContent.includes("校验通过")');
     await evaluate("window.savedBlob=null; URL.createObjectURL=b=>{window.savedBlob=b;return 'blob:test'};HTMLAnchorElement.prototype.click=()=>{}");
-    for(const [name,k,v] of [['标准均衡','map_width',32],['资源荒漠','upkeep_cost',2],['高频信号战','signal_radius',20],['大军团混战','map_width',64]]) {
-        await change('trial-preset',name);await evaluate('window.savedBlob=null');await click('trial-package');await until('!!window.savedBlob');
-        assert.equal(await evaluate('savedBlob.text().then(t=>JSON.parse(t).rules_params['+JSON.stringify(k)+'])'),v);
+    await evaluate("window.copiedURL=null;Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async url=>{window.copiedURL=url}})");
+    await change('trial-width','999');
+    for(const button of ['trial-package','trial-share']) {
+        await evaluate(el('work-message')+'.textContent=""');
+        await click(button);await until(el('work-message')+'.textContent.includes("map_width")');
+        assert.equal(await evaluate('window.savedBlob===null && window.copiedURL===null && '+el('trial-share-url')+'.hidden'),true);
     }
-    await change('trial-preset','高频信号战');
-    await click('trial');await until(el('status')+'.textContent.includes("工坊试战")',20000);
-    await click('exports');await click('export-package');
+    const presets={
+        '标准均衡':{}, '资源荒漠':{resource_cluster_count:3,upkeep_cost:2,move_cost:4,regen_interval:3},
+        '高频信号战':{signal_radius:20,signal_ttl:8,broadcast_cost:0}, '大军团混战':legionRules
+    };
+    let exported;
+    for(const [i,[name,rules]] of Object.entries(presets).entries()) {
+        await click('workshop-mode');
+        await change('trial-preset',name);
+        const seed=String(42+i);
+        await change('trial-seed',seed);
+        await evaluate('window.savedBlob=null');await click('trial-package');await until('!!window.savedBlob');
+        exported=JSON.parse(await evaluate('savedBlob.text()'));
+        assert.deepEqual(exported.rules_params,{map_width:32,map_height:32,...rules},name);
+        if(name==='大军团混战') {
+            await click('trial-share');await until('!!window.copiedURL');
+            const sharedRules=await evaluate("(async()=>{const {decodeMatch}=await import('./src/share_gif.js');return (await decodeMatch(new URL(copiedURL).hash.slice(7))).rules_params})()");
+            assert.deepEqual(sharedRules,exported.rules_params);
+        }
+        await click('trial');
+        await until(el('replay-mode')+'.getAttribute("aria-pressed")==="true" && '+el('status')+'.textContent.includes("工坊试战") && '+el('seed')+'.textContent==='+JSON.stringify(seed),30000);
+        assert.equal(await content('dimensions'),exported.rules_params.map_width+' × '+exported.rules_params.map_height);
+        console.log(name+' seed='+seed+' WASM frames='+await evaluate('Number('+el('timeline')+'.max)+1'));
+    }
+    await click('exports');await evaluate('window.savedBlob=null');await click('export-package');await until('!!window.savedBlob');
     const json=await evaluate('savedBlob.text()'), file=path.join(run,'roundtrip.arena.json');
+    assert.deepEqual(JSON.parse(json),exported);
     await writeFile(file,json);await click('close-export');await fileInput(file);
-    await until(el('status')+'.textContent.includes("roundtrip.arena.json")',20000);
-    await click('edit-replay');await until(el('trial-preset')+'.value==="高频信号战"');
+    await until(el('status')+'.textContent.includes("roundtrip.arena.json") && Number('+el('tick')+'.textContent)>0',30000);
+    await click('edit-replay');await until(el('trial-preset')+'.value==="大军团混战"');
     assert.equal(await evaluate(el('trial-seed')+'.value'),JSON.parse(json).seed);
     await evaluate('window.dispatchEvent(new DragEvent("drop",{dataTransfer:(()=>{const dt=new DataTransfer();dt.items.add(new File(['+JSON.stringify(json)+'],"dropped.arena.json"));return dt;})()}))');
     await until(el('status')+'.textContent.includes("dropped.arena.json")',20000);
@@ -1118,7 +1171,7 @@ try {
     ({sessionId:session}=await send('Target.attachToTarget',{targetId,flatten:true}));
     await Promise.all(['Page.enable','Runtime.enable','Log.enable','DOM.enable','Network.enable'].map(m=>send(m)));
     await metrics(1280,800,1);
-    if(pages) await verifyPages(new URL(sitePrefix,url).href);
+    if(pages) await verifyPages(process.env.VIEWER_PAGES_URL || new URL(sitePrefix,url).href);
     else await verifyWorkspace(url,version,stats);
 } finally {
     try {

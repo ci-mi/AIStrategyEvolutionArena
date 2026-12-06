@@ -1,5 +1,5 @@
 import {callArena, playMatch, parseGeneDocument, geneJSON} from './wasm_client.js';
-import {arenaPackage, DEFAULT_RULES_PARAMS, PRESETS, download} from './share_gif.js';
+import {arenaPackage, copyMatchLink, DEFAULT_RULES_PARAMS, PRESETS, download} from './share_gif.js';
 import {initLadder} from './ladder_view.js';
 const $=id=>document.getElementById(id);
 const files=['miner_coop','raider_aggro','nomad_scout','v2/sentinel_fsm','champions/t13_swiss','champions/t13_llm'];
@@ -135,6 +135,11 @@ export function initWorkshop(onReplay) {
         $('trial-package').onclick=attempt(async()=>{
             const text=arenaPackage(await trialMatch());
             download(new Blob([text],{type:'application/json'}),'match.arena.json');
+        });
+        $('trial-share').onclick=attempt(async()=>{
+            const field=$('trial-share-url');
+            field.hidden=true;
+            message(await copyMatchLink(await trialMatch(),field));
         });
         $('trial').onclick=attempt(async()=>{
             run?.abort();run=new AbortController();

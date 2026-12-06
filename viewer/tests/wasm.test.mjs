@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import {arenaPackage,readArenaPackage,encodeMatch,decodeMatch,DEFAULT_RULES_PARAMS,PRESETS} from '../src/share_gif.js';
+import {matchArgs} from '../src/wasm_client.js';
 import createArena from '../wasm/arena_sim.js';
 
 const base = new URL('../../contracts/examples/', import.meta.url);
@@ -43,6 +45,31 @@ test('strategy validation and lossless migration', () => {
     gene.rules[0].set_state = 0;
     assert.throws(() => call('validate', JSON.stringify(gene)), /2.0.0/);
 });
+
+
+for (const [name, rules_params] of Object.entries(PRESETS)) {
+    test(name + ' 对战包和分享链接往返后用真实 WASM 完赛', async () => {
+        const match = {seed:'42', rules_params, factions:genes.slice(0, 2)};
+        const fromPackage = readArenaPackage(arenaPackage(match));
+        assert.deepEqual(fromPackage, match);
+        const fromLink = await decodeMatch(await encodeMatch(fromPackage));
+        assert.deepEqual(fromLink, match);
+        const result = call('match', ...matchArgs(fromLink));
+        const lines = result.replay.trimEnd().split('\n');
+        const header = JSON.parse(lines[0]), summary = JSON.parse(result.summary);
+        assert.deepEqual(header.rules_params, {...DEFAULT_RULES_PARAMS, ...rules_params});
+        assert.deepEqual(JSON.parse(lines.at(-1)), summary);
+        assert.equal(summary.total_ticks, lines.length - 2);
+        assert(summary.total_ticks > 0 && summary.total_ticks <= header.rules_params.max_ticks);
+        if (name === '大军团混战') {
+            assert.equal(header.rules_params.map_width, 64);
+            assert.equal(header.rules_params.map_height, 64);
+            const first = JSON.parse(lines[1]);
+            assert.equal(first.tick, 0);
+            assert.deepEqual([0, 1].map(i => first.units.filter(u => u.faction === i).length), [20, 20]);
+        }
+    });
+}
 
 test('native and WASM have identical replay and summary bytes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'arena-wasm-'));

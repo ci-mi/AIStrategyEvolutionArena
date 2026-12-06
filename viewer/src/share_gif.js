@@ -1,3 +1,4 @@
+import matchSchema from '../../contracts/match_config.schema.json' with {type:'json'};
 import {geneJSON,parseGeneDocument,normalizeSeed} from './wasm_client.js';
 
 export const SPEC_VERSION = '2.0.0';
@@ -14,7 +15,7 @@ export const DEFAULT_RULES_PARAMS = Object.freeze({
 export const PRESETS = {
     '标准均衡':{}, '资源荒漠':{resource_cluster_count:3,upkeep_cost:2,move_cost:4,regen_interval:3},
     '高频信号战':{signal_radius:20,signal_ttl:8,broadcast_cost:0},
-    '大军团混战':{map_width:64,map_height:64,initial_units_per_faction:32,max_units_per_faction:80,max_ticks:800}
+    '大军团混战':{map_width:64,map_height:64,initial_units_per_faction:20,max_units_per_faction:80,max_ticks:800}
 };
 // v2 wire tables are append-only. Unknown codes cannot silently select another instruction.
 const metrics='SELF_ENERGY CELL_RESOURCE TICK FACTION_UNIT_COUNT ADJACENT_FREE_CELLS VISIBLE_ENEMY_COUNT VISIBLE_ALLY_COUNT ADJACENT_ENEMY_COUNT ADJACENT_ALLY_COUNT NEAREST_ENEMY_DIST NEAREST_ENEMY_ENERGY NEAREST_ALLY_DIST NEAREST_RESOURCE_DIST MAX_VISIBLE_RESOURCE HEARD_ALLY_SIGNAL_RICH_ORE HEARD_ALLY_SIGNAL_HELP HEARD_ALLY_SIGNAL_RALLY HEARD_ALLY_SIGNAL_DANGER HEARD_ENEMY_SIGNAL_RICH_ORE HEARD_ENEMY_SIGNAL_HELP HEARD_ENEMY_SIGNAL_RALLY HEARD_ENEMY_SIGNAL_DANGER SELF_STATE SELF_REG NEAREST_ENEMY_DIR NEAREST_ALLY_DIR NEAREST_RESOURCE_DIR NEAREST_SIGNAL_DIR'.split(' ');
@@ -75,7 +76,25 @@ function checkVersion(version) {
 function checkMatch(match) {
     requireFormat(match && Array.isArray(match.factions) && match.factions.length>=2 && match.factions.length<=6 &&
         match.rules_params && typeof match.rules_params==='object' && !Array.isArray(match.rules_params));
-    return {seed:normalizeSeed(match.seed),rules_params:match.rules_params,factions:match.factions};
+    const rules=match.rules_params, fields=matchSchema.$defs.rules_params_partial.properties;
+    for (const [key,value] of Object.entries(rules)) {
+        const path='rules_params.'+key;
+        if (!Object.hasOwn(fields,key)) throw Error(path+' 是未知字段');
+        const {type,minimum,maximum}=fields[key];
+        if (type==='boolean') {
+            if (typeof value!=='boolean') throw Error(path+' 需要布尔值');
+        } else if (!Number.isSafeInteger(value) || value<minimum || value>maximum) {
+            throw Error(path+' 需要 '+minimum+' 至 '+maximum+' 的整数');
+        }
+    }
+    const effective={...DEFAULT_RULES_PARAMS,...rules};
+    for (const [lower,upper] of [
+        ['initial_units_per_faction','max_units_per_faction'], ['initial_energy','max_energy'],
+        ['child_initial_energy','reproduce_cost'], ['child_initial_energy','max_energy']
+    ]) {
+        if (effective[lower]>effective[upper]) throw Error('rules_params.'+lower+' 不能超过 '+upper);
+    }
+    return {seed:normalizeSeed(match.seed),rules_params:rules,factions:match.factions};
 }
 export function arenaPackage(match) {
     const {seed,rules_params,factions}=checkMatch(match);
@@ -106,6 +125,22 @@ export async function encodeMatch(input) {
     if(bytes.length>limit) throw Error('分享数据超过 256 KiB');
     const packed=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
     return btoa(Array.from(packed,b=>String.fromCharCode(b)).join('')).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+}
+export async function copyMatchLink(match,field) {
+    field.hidden=true;
+    field.value='';
+    const url=new URL(location.href);
+    url.search='';
+    url.hash='match='+await encodeMatch(match);
+    field.value=url.href;
+    field.hidden=false;
+    field.select();
+    try {
+        await navigator.clipboard.writeText(url.href);
+        return '已复制分享链接';
+    } catch {
+        return '请复制已选中的分享链接';
+    }
 }
 export async function decodeMatch(payload) {
     if (!/^[A-Za-z0-9_-]+$/.test(payload) || payload.length>2*limit) throw new Error('分享编码无效');
